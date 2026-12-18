@@ -1,0 +1,23 @@
+const {JSDOM}=require('jsdom');
+const fs=require('fs'),assert=require('assert');
+const dom=new JSDOM(fs.readFileSync(__dirname+'/../frontend/nether-glass-launcher-standalone.html','utf8'),{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost/'});
+const w=dom.window,call=(n,...a)=>w.eval(n)(...a),state=w.eval('state'),data=w.eval('DATA');
+const cat={categories:['전체','편의'],mods:[{id:'a',name:'First',category:'편의',has_slug:true},{id:'b',name:'Second',category:'편의',has_slug:true}]};
+call('applyCatalog',cat);call('applyManagedMods',[{id:'__dep__:lib',name:'Dependency',slug:'lib',project_id:'lib'}]);
+call('applyStatuses',{a:'installed',b:'update','__dep__:lib':'installed'},{});
+state.nav='mods';call('applyModSearch',{mods:[{id:'a',title:'First',status:'installed'}]});
+assert.equal(data.mods.length,1);assert.equal(call('installedModCatalog').length,3);
+assert(call('playScreen').includes('>3</div>'),'installed count must include dependency during search');
+assert(call('libraryScreen').includes('Dependency'));assert(call('findModById','b'));
+call('setNav','play');assert.equal(data.mods.length,2);assert.equal(data.categories.length,2);
+call('setNav','mods');assert.equal(state.q,'');assert.equal(data.mods[0].id,'a');
+call('applyModSearch',{mods:[{id:'x',title:'External',status:'not_installed'}]});
+state.cat='missing-category';call('queueModSearch','');assert.equal(data.mods.length,2);assert.equal(state.cat,'all');
+(async()=>{
+ let resolve;
+ const bridge=w.eval('Bridge');bridge.live=true;bridge.api={search_mods:()=>new Promise(r=>resolve=r)};
+ call('queueModSearch','external');await new Promise(r=>setTimeout(r,400));
+ call('setNav','library');resolve({ok:true,mods:[{id:'x',title:'Late response'}]});
+ await new Promise(r=>setTimeout(r,20));assert.equal(data.mods.length,2);assert.equal(data.categories.length,2);
+ console.log('PASS: counts, dependency visibility, library lookup, navigation, clear, stale response');dom.window.close();
+})().catch(e=>{console.error(e);process.exitCode=1;dom.window.close()});

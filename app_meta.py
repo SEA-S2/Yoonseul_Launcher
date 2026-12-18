@@ -6,7 +6,7 @@ tkinter 파일을 쓰지 않으므로 여기로 분리해 백엔드/브릿지가
 
 APP_NAME = "윤슬 런처"
 APP_NAME_EN = "Yoonseul_Launcher"
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.7.3"
 # 릴리스 채널: "beta" 면 UI 에 베타 표식을 붙인다. 정식 배포 시 "release" 로.
 APP_CHANNEL = "release"
 
@@ -43,3 +43,4 @@ MOD_POLICY_SERVER_ID = "yoonseul"
 # (aka.ms/mce-reviewappid) 완료 후 실제 값으로 교체할 것. — auth.py 참고
 # 개발 중에는 원본 앱 ID를 재사용하지 않습니다. 본인 Azure 앱 등록 후 입력하세요.
 AZURE_CLIENT_ID = "0e66b823-3cc7-42fa-8b47-568f18a02da0"
+

@@ -574,7 +574,7 @@ const DATA = {
     {id:"makeup-ultra-fast",title:"Makeup Ultra Fast",author:"MakeUp Team",downloads:"7.7M",state:"install",cat:"performance",color:"linear-gradient(140deg,#6DBE45,#3AD6D6)",blurb:"Shader visuals tuned for low-end hardware without gutting the look.",badges:[{label:"Iris",tone:"amethyst"},{label:"Performance",tone:"diamond"}]},
   ],
   news:[
-    {tag:"업데이트",tone:"grass",title:"윤슬 런처 2.7.2",body:"기린 필수모드 설치·새 버전 인식·구버전 백업과 카드 자동 갱신을 지원합니다. 설정에서 기린월드 자동 접속을 켜거나 끌 수 있습니다."},
+    {tag:"업데이트",tone:"grass",title:"윤슬 런처 2.7.3",body:"모드 검색 후 기본 목록 복원과 설치 개수 표시를 수정했습니다. 선행 모드도 라이브러리에서 관리할 수 있으며, 업데이트 반복 표시와 구버전 파일 정리를 개선했습니다."},
     {tag:"알림",tone:"gold",title:"개발자 알림",body:"이 런처는 Garamisme님이 개발한 동글랜드 런처의 MIT 공개 소스를 기반으로 제작된 윤슬마을 전용 비공식 런처입니다. Mojang/Microsoft 및 기린월드의 공식 제품이 아닙니다. 오류 문의는 설정 탭 하단에 지원 채널을 이용해 주세요. 비공식 경로로 재배포된 파일은 지원하지 않습니다."},
   ],
   system:[
@@ -689,6 +689,7 @@ const state={
   detail:null,        // {title, kind}
   ram: DATA.account.ram,
   shadersLoaded:false,
+  managedMods:[],
   curatedMods:[],      // 첫 화면의 운영자 추천 모드 원본
   curatedCategories:[],
   modSearchLoading:false,
@@ -737,7 +738,12 @@ const state={
 };
 function resolvedTheme(){ return state.theme==="system" ? (state.sysDark?"dark":"light") : state.theme; }
 function stOf(m){ return state.installs[m.title] || m.state; }
-function findMod(title){ return DATA.mods.concat(DATA.shaders).find(m=>m.title===title); }
+function installedModCatalog(){
+  const byId=new Map();
+  (state.curatedMods.length?state.curatedMods:DATA.mods).concat(state.managedMods||[]).forEach(m=>byId.set(m.id,m));
+  return [...byId.values()];
+}
+function findMod(title){ return DATA.mods.concat(installedModCatalog(),DATA.shaders).find(m=>m.title===title); }
 
 /* ================= SCREENS (HTML strings) ================= */
 function badgesHTML(arr){return (arr||[]).map(b=>'<span class="badge" data-tone="'+(b.tone||"neutral")+'">'+esc(b.label)+'</span>').join("");}
@@ -780,7 +786,7 @@ function contentBodyHTML(kind){
   const filtered=items.filter(m=>{
     const catOk = state.cat==="all"
       || (kind==="shaders" ? (m._cats && m._cats.includes(state.cat)) : m.cat===state.cat);
-    return catOk && (q===""||m.title.toLowerCase().includes(q));
+    return catOk && (m._external||q===""||m.title.toLowerCase().includes(q));
   });
   const shaderLoading = kind==="shaders" && Bridge.live && !state.shadersLoaded;
   const modLoading = kind==="mods" && state.modSearchLoading;
@@ -811,6 +817,7 @@ function browseScreen(kind){
    나머지(부제/도구/카테고리/그리드)만 제자리 교체한다. 전체 슬라이드는 안 쓴다. */
 function contentSwitch(kind){
   if(state.nav===kind) return;
+  resetModSearch();
   state.prevNav=state.nav; state.nav=kind; state.contentKind=kind; state.cat="all"; state.q="";
   renderSidebar();
   document.querySelectorAll('.ct-name').forEach(b=>b.setAttribute('data-active', b.getAttribute('data-content')===kind));
@@ -837,9 +844,9 @@ function serverTileHTML(){
     +'<div style="font-size:var(--text-xs);color:var(--text-muted);margin-top:3px">'+esc(sub)+'</div></div></div></div>';
 }
 function playScreen(){
-  const iMods=DATA.mods.filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length;
+  const iMods=installedModCatalog().filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length+(state.extraMods||[]).length;
   const iSh=DATA.shaders.filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length;
-  const upd=DATA.mods.concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
+  const upd=installedModCatalog().concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
   const stats=[["설치된 모드",iMods,"blocks"],["셰이더팩",iSh,"sun"],["업데이트 가능",upd,"arrow-up-circle"]];
   return '<div style="padding:32px;display:flex;flex-direction:column;gap:24px">'
     +'<div class="hero">'
@@ -907,7 +914,7 @@ async function extraModDelete(filename){
 function libraryScreen(){
   const inst=m=>{const s=stOf(m);return s==="installed"||s==="update";};
   /* 검색 중 DATA.mods는 검색 결과로 교체되므로 라이브러리는 원본 카탈로그를 본다. */
-  const libraryMods=(state.curatedMods&&state.curatedMods.length) ? state.curatedMods : DATA.mods;
+  const libraryMods=installedModCatalog();
   const iMods=libraryMods.filter(inst), iSh=DATA.shaders.filter(inst), iExt=state.extraMods||[];
   const f=state.libFilter||"all";
   const chips=[["all","전체",iMods.length+iExt.length+iSh.length],["mods","모드",iMods.length+iExt.length],["shaders","셰이더팩",iSh.length]];
@@ -1287,7 +1294,7 @@ function placeVerMenu(id){
     menu.setAttribute("data-place", r.top < need ? "down" : "up");
   });
 }
-function findModById(id){ return DATA.mods.concat(DATA.shaders).find(m=>m.id===id); }
+function findModById(id){ return DATA.mods.concat(installedModCatalog(),DATA.shaders).find(m=>m.id===id); }
 function refreshModalActionById(id){
   const m=findModById(id); if(m) refreshModalAction(m);
 }
@@ -1314,6 +1321,7 @@ async function pickVersion(id, versionId){
     }
   }catch(e){ flash("버전 변경 오류: "+e); }
   m._busy=false; state.verBusy=false;
+  if(m._kind!=="shader" && Bridge.live)refreshInstalledMods();
   refreshModalAction(m);
   /* renderScreen() 은 화면을 통째로 다시 그려 스크롤이 맨 위로 올라간다.
      해당 카드만 제자리 갱신한다. */
@@ -1339,7 +1347,7 @@ function refreshModalAction(m){
 
 /* ================= RENDER ================= */
 function renderSidebar(){
-  const upd=DATA.mods.concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
+  const upd=installedModCatalog().concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
   const items=[["play","플레이","play",null],["skin","스킨","user",null],["resourcepacks","리소스팩","layers",null],["content","콘텐츠","blocks",null],["library","라이브러리","library",upd||null],["system","설정","settings",null]];
   const navOn=id=>id==="content"?(state.nav==="mods"||state.nav==="shaders"):state.nav===id;
   document.getElementById("nav-list").innerHTML=items.map(it=>
@@ -1493,7 +1501,7 @@ function flash(msg){
 function refreshItemInPlace(m, kind){
   /* 검색 결과에서 상태를 바꿔도 라이브러리용 원본 카탈로그에 동기화한다. */
   if(kind==="mods" && state.curatedMods){
-    const original=state.curatedMods.find(x=>x.id===m.id);
+    const original=installedModCatalog().find(x=>x.id===m.id);
     if(original && original!==m){
       original.state=m.state;
       original._installedVersion=m._installedVersion||null;
@@ -1585,6 +1593,7 @@ async function doInstall(title){
         if(res.version) m._installedVersion=res.version;
         delete state.verList[m.id];
         flash("업데이트됨: "+title+(res.version? " ("+res.version+")":""));
+        if((res.dep_failed||[]).length)flash("일부 필수 모드를 설치하지 못했습니다: "+res.dep_failed[0]);
       }
       else handleModError(res);
     }else if(s==="installed"){
@@ -1595,6 +1604,7 @@ async function doInstall(title){
   }catch(err){ flash("오류: "+err); }
   m._busy=false;
   delete state.progress[m.id];
+  if(!isShader)refreshInstalledMods();
   refreshItemInPlace(m,kind);   // 최종 상태로 카드만 갱신
   renderSidebar();
   if(state.detail){ refreshModalAction(m); }
@@ -1608,6 +1618,7 @@ function setNav(nav){
   if(nav==="content") nav=state.contentKind||"mods";
   if(nav==="mods"||nav==="shaders") state.contentKind=nav;
   if(nav===state.nav)return;
+  resetModSearch();
   state.prevNav=state.nav;state.nav=nav;state.cat="all";state.q="";
   renderSidebar();renderCatbar();renderScreen(true);
   // Shaders 탭 최초 진입 → 백엔드에서 목록 lazy-load
@@ -1915,6 +1926,7 @@ function applyCatalog(cat){
     c.count = (c.id==="all") ? DATA.mods.length
       : DATA.mods.filter(m=>m.cat===c.id).length;
   });
+  state.managedMods=[];
   state.curatedMods=DATA.mods.map(m=>Object.assign({},m));
   state.curatedCategories=DATA.categories.map(c=>Object.assign({},c));
   // 셰이더는 Shaders 탭을 열 때 lazy-load 한다(loadShaders). 초기엔 비움.
@@ -1926,7 +1938,18 @@ function applyCatalog(cat){
   state.shadersLoaded=false;
 }
 
+function resetModSearch(){
+  clearTimeout(modSearchTimer);
+  ++state.modSearchToken;
+  state.modSearchLoading=false;
+  if(!state.curatedMods.length && !state.curatedCategories.length)return;
+  DATA.mods.length=0;
+  state.curatedMods.forEach(m=>DATA.mods.push(Object.assign({},m)));
+  DATA.categories.length=0;
+  state.curatedCategories.forEach(c=>DATA.categories.push(Object.assign({},c)));
+}
 function showCuratedMods(){
+  state.cat="all";
   DATA.mods.length=0;
   state.curatedMods.forEach(m=>DATA.mods.push(Object.assign({},m)));
   DATA.categories.length=0;
@@ -1965,7 +1988,7 @@ function queueModSearch(query){
   modSearchTimer=setTimeout(async()=>{
     try{
       const res=await Bridge.api.search_mods(q);
-      if(token!==state.modSearchToken)return;
+      if(token!==state.modSearchToken || state.nav!=="mods")return;
       if(res&&res.ok) applyModSearch(res); else {state.modSearchLoading=false;flash((res&&res.reason)||"모드 검색에 실패했습니다");}
     }catch(e){ if(token===state.modSearchToken){state.modSearchLoading=false;flash("모드 검색 오류: "+e);} }
   },350);
@@ -2032,6 +2055,27 @@ function fmtDownloads(n){
   return String(n);
 }
 
+function applyManagedMods(mods){
+  state.managedMods=(mods||[]).map(m=>({
+    id:m.id,title:m.name||m.title||m.id,author:m.author||"",downloads:"—",
+    state:"installed",cat:"기타",required:false,color:gradientFor(m.id),
+    icon:m.icon||null,image:m.icon||null,blurb:m.description||"",badges:[],
+    _kind:"mod",_hasSlug:true,_slug:m.slug,_projectId:m.project_id,
+    _installedVersion:m.version||null,_deps:[],_group:null
+  }));
+}
+async function refreshInstalledMods(){
+  if(!Bridge.live)return;
+  try{
+    const scan=await Bridge.api.scan_mods();
+    if(scan&&scan.ok){
+      applyManagedMods(scan.managed);applyStatuses(scan.statuses,scan.versions);
+      state.extraMods=scan.extra||[];renderSidebar();
+      if(state.nav==="library")renderScreen(false);
+    }
+  }catch(e){flash("설치 목록을 새로 확인하지 못했습니다");}
+}
+
 /* scan_mods() 결과 → 각 모드 state 갱신
    백엔드: installed | update | not_installed
    렌더:   installed | update | install                     */
@@ -2044,6 +2088,7 @@ function applyStatuses(statuses, versions){
     const v=versions[m.id];
     if(v){ m._installedVersion=v.installed||null; if(v.latest) m._latest=v.latest; }
   });
+  updateList(state.managedMods);
   updateList(DATA.mods);
   if(state.curatedMods!==DATA.mods) updateList(state.curatedMods);
   state.installs={};        // 로컬 오버라이드 제거 → 백엔드 상태가 진실
@@ -2358,7 +2403,7 @@ async function continueBoot(){
     applyVersions(ver);
     // 설치된 모드 개수가 정확해질 때까지(스캔 완료) 로딩 화면을 유지한다.
     const scan = await Bridge.api.scan_mods();
-    if(scan && scan.ok){ applyStatuses(scan.statuses, scan.versions); state.extraMods=scan.extra||[];  if(scan.lookup_ok===false) flash("모드 정보를 확인하지 못했어요 — 마지막으로 확인된 설치 상태로 표시합니다");
+    if(scan && scan.ok){ applyManagedMods(scan.managed); applyStatuses(scan.statuses, scan.versions); state.extraMods=scan.extra||[];  if(scan.lookup_ok===false) flash("모드 정보를 확인하지 못했어요 — 마지막으로 확인된 설치 상태로 표시합니다");
       warnBannedMods(); }
     else if(scan && scan.reason){ flash(scan.reason); }
     state.booting=false;          // 스캔까지 끝난 뒤 실제 런처 렌더
@@ -4085,3 +4130,4 @@ loadGirinConnection();
 </script>
 </body>
 </html>
+

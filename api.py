@@ -753,12 +753,14 @@ class Api:
         if res.get("error"):
             return {"ok": False, "reason": f"Modrinth 검색 실패: {res['error']}"}
         out = []
-        self._search_mod_by_id = {}
+        # 설치한 검색/선행 모드는 검색어가 바뀌어도 관리할 수 있어야 한다.
         for m in res.get("mods", []):
             pid, slug = m.get("project_id"), m.get("slug")
             if not pid or not slug:
                 continue
-            mid = f"mr:{pid}"
+            catalog = next((c for c in VISIBLE_MODS if c.get("slug") == slug), None)
+            mid = catalog["id"] if catalog else (
+                _dep_key(pid) if self._registry.is_installed(_dep_key(pid)) else f"mr:{pid}")
             filename = self._registry.get_installed_filename(mid)
             installed = bool(filename and os.path.isfile(os.path.join(self._mods_dir, filename)))
             meta = dict(m)
@@ -790,6 +792,7 @@ class Api:
                 return {"ok": False, "reason": r.get("reason", "준비 실패")}
 
         mods_dir = self._mods_dir
+        self._search_mod_by_id = getattr(self, "_search_mod_by_id", {})
         os.makedirs(mods_dir, exist_ok=True)
 
         # 윤띵은 런처 번들에서 분리되어 사용자가 직접 설치·업데이트한다.
@@ -857,6 +860,7 @@ class Api:
                     continue
                 sha1_to_jar[local_sha1] = jar
 
+        self._mod_files_by_pid = {}
         if sha1_to_jar:
             found = modrinth_api.get_versions_from_hashes(list(sha1_to_jar.keys()))
             if found is None:
@@ -864,6 +868,7 @@ class Api:
             for h, info in (found or {}).items():
                 if not info or not info.get("project_id"):
                     continue
+                self._mod_files_by_pid.setdefault(info["project_id"], []).append(sha1_to_jar.get(h, ""))
                 installed_by_pid[info["project_id"]] = (
                     sha1_to_jar.get(h, ""), h, info.get("version_number", "?"))
             # 설치된 jar 들이 요구하는 필수 의존 project_id 집합
@@ -882,6 +887,9 @@ class Api:
             latest = latest_by_hash.get(local_sha1)
             if not latest:
                 return None
+            if any((f.get("hashes", {}).get("sha1") or "").lower() == local_sha1.lower()
+                   for f in latest.get("files", [])):
+                return local_sha1
             primary = modrinth_api.pick_primary_file(latest)
             return primary.get("hashes", {}).get("sha1") if primary else None
 
@@ -916,6 +924,11 @@ class Api:
                 jar_file, local_sha1, ver = installed_by_pid[pid]
                 self._registry.record_install(mid, jar_file, ver, pid)
                 latest_sha1 = _latest_sha1_for(local_sha1)
+                current_info = (found or {}).get(local_sha1) or {}
+                latest_info = latest_by_hash.get(local_sha1) or {}
+                if (current_info.get("date_published") and latest_info.get("date_published")
+                        and modrinth_api._parse_date(latest_info) <= modrinth_api._parse_date(current_info)):
+                    latest_sha1 = None
                 latest_ver = (latest_by_hash.get(local_sha1) or {}).get("version_number")
                 self._mod_versions[mid] = {"installed": ver, "latest": latest_ver or ver}
                 if latest_sha1 and local_sha1 != latest_sha1:
@@ -986,11 +999,48 @@ class Api:
                 self._resourcepack_registry.record_remove(mid)
                 self._mod_statuses[mid] = "not_installed"
 
+        # 카탈로그 밖의 선행·검색·직접 추가한 Modrinth 모드도 버전 관리 가능하게 노출.
+        # 조회 실패 때에는 실제 파일이 있는 마지막 기록을 유지한다.
+        dynamic = {}
+        for pid, (jar, local_sha1, ver) in installed_by_pid.items():
+            if pid in catalog_pids:
+                continue
+            mid = _dep_key(pid) if pid in required_pids else f"mr:{pid}"
+            dynamic[mid] = (pid, jar, ver, local_sha1)
+        for mid in self._registry.installed_ids():
+            if mid in MOD_BY_ID:
+                continue
+            info = self._registry.get(mid) or {}
+            pid = info.get("project_id")
+            if not pid or pid in catalog_pids or any(x[0] == pid for x in dynamic.values()):
+                continue
+            if not lookup_ok or pid not in installed_by_pid:
+                dynamic[mid] = (pid, info["filename"], info.get("version", "?"), None)
+        meta = modrinth_api.get_projects_meta(list({x[0] for x in dynamic.values()}))
+        managed = []
+        for mid, (pid, jar, ver, local_sha1) in dynamic.items():
+            project = meta.get(pid) or {}
+            display = _jar_display_metadata(os.path.join(mods_dir, jar))
+            item = {"id": mid, "project_id": pid, "slug": project.get("slug") or pid,
+                    "name": project.get("title") or display.get("name") or jar,
+                    "title": project.get("title") or display.get("name") or jar,
+                    "filename": jar, "version": ver, "kind": "mod",
+                    "icon": display.get("icon")}
+            self._registry.record_install(mid, jar, ver, pid)
+            self._search_mod_by_id[mid] = item
+            latest = (latest_by_hash.get(local_sha1) or {}) if local_sha1 else {}
+            latest_sha1 = _latest_sha1_for(local_sha1) if local_sha1 else None
+            self._mod_statuses[mid] = (
+                "update" if latest_sha1 and latest_sha1 != local_sha1 else "installed")
+            self._mod_versions[mid] = {"installed": ver,
+                                       "latest": latest.get("version_number") or ver}
+            managed.append(item)
+
         # 현재 카탈로그·현재 의존 모드·번들이 실제로 관리하는 파일만 숨긴다.
         # 예전에 번들했던 모드(예: 구형 윤띵)의 레지스트리 기록이 남아 있을 수
         # 있는데, registry.filenames() 전체를 사용하면 사용자가 새로 넣은 같은
         # 파일을 "관리 모드"로 오인해 라이브러리 어디에도 표시하지 못한다.
-        managed_ids = set(MOD_BY_ID)
+        managed_ids = set(MOD_BY_ID) | set(dynamic)
         if lookup_ok:
             managed_ids.update(_dep_key(pid) for pid in required_pids)
         else:
@@ -1019,11 +1069,31 @@ class Api:
 
         return {"ok": True, "statuses": dict(self._mod_statuses),
                 "versions": dict(getattr(self, "_mod_versions", {})),
-                "extra": extra, "lookup_ok": lookup_ok}
+                "extra": extra, "managed": managed, "lookup_ok": lookup_ok}
 
     # ══════════════════════════════════════════════════════════════════════
     #  설치 / 제거 / 업데이트 — tkinter _install_single/_do_* 이식
     # ══════════════════════════════════════════════════════════════════════
+
+    def _retire_mod_versions(self, registry, mod_id, project_id, filename):
+        """검증된 새 JAR를 받은 뒤 같은 프로젝트의 옛 파일만 백업한다."""
+        import uuid
+        candidates = set(getattr(self, "_mod_files_by_pid", {}).get(project_id, []))
+        old = registry.get_installed_filename(mod_id)
+        if old:
+            candidates.add(old)
+        for name in candidates:
+            if not name or name == filename or os.path.basename(name) != name:
+                continue
+            source = os.path.join(self._mods_dir, name)
+            if not os.path.isfile(source):
+                continue
+            backup = os.path.join(os.path.dirname(self._mods_dir), "launcher-backups", "mod-versions")
+            os.makedirs(backup, exist_ok=True)
+            target = os.path.join(backup, name)
+            if os.path.exists(target):
+                target += "." + uuid.uuid4().hex
+            os.replace(source, target)
 
     def _install_single(self, mod_id):
         """모드 1개 설치. (성공여부, 실패사유) 튜플 반환. (내부용)
@@ -1081,6 +1151,11 @@ class Api:
             return (False, reason)
 
         if result["status"] in ("installed", "up_to_date"):
+            if not is_resourcepack:
+                try:
+                    self._retire_mod_versions(registry, mod_id, result.get("project_id"), result["filename"])
+                except OSError as exc:
+                    return (False, "이전 모드 파일을 백업하지 못했습니다. 게임을 종료하고 다시 시도해주세요: " + str(exc))
             registry.record_install(
                 mod_id, result["filename"], result["version"],
                 result.get("project_id"),
@@ -1187,14 +1262,8 @@ class Api:
                 slug = mod.get("slug")
                 if not slug:
                     return {"ok": False, "message": "이 모드는 버전 선택을 지원하지 않습니다."}
-                # 기존 jar 제거 (버전이 다르면 파일명도 달라 중복 설치됨)
+                # 새 파일 검증/다운로드 성공 전까지 기존 버전을 보존한다.
                 old = registry.get_installed_filename(item_id)
-                if old:
-                    try:
-                        os.remove(os.path.join(target, old))
-                    except Exception:
-                        pass
-                    registry.record_remove(item_id)
                 if is_resourcepack:
                     res = modrinth_api.install_resourcepack_by_slug(
                         slug, target, GAME_VERSION, version_id=version_id)
@@ -1205,11 +1274,17 @@ class Api:
 
             if res.get("status") in ("installed", "up_to_date"):
                 if kind != "shader":
+                    if not is_resourcepack:
+                        self._retire_mod_versions(registry, item_id, res.get("project_id"), res.get("filename"))
+                    if old and old != res.get("filename"):
+                        old_path = os.path.join(target, old)
+                        if os.path.isfile(old_path):
+                            os.remove(old_path)
                     registry = (self._resourcepack_registry
                                 if (MOD_BY_ID.get(item_id) or {}).get("kind") == "resourcepack"
                                 else self._registry)
                     registry.record_install(
-                        item_id, res.get("filename"), res.get("version"))
+                        item_id, res.get("filename"), res.get("version"), res.get("project_id"))
                 # 설치한 버전이 최신인지 판정해 상태를 함께 돌려준다.
                 # (구버전으로 되돌리면 '업데이트' 로 보여야 한다)
                 status, latest_ver = self._status_after_install(item_id, kind, res)
@@ -1517,8 +1592,12 @@ class Api:
                         os.remove(old_path)
                     except OSError:
                         pass
+            deps, failed = self._install_modrinth_deps(
+                getattr(self, "_last_install", {}).get("requires", [])) if not is_resourcepack else ([], [])
             self._mod_statuses[mod_id] = "installed"
-            return {"ok": True, "status": "installed"}
+            return {"ok": True, "status": "installed",
+                    "version": registry.get_installed_version(mod_id),
+                    "deps": deps, "dep_failed": failed}
 
         return {
             "ok": False,
@@ -3028,3 +3107,4 @@ def _gr_client_launch(self, quick_connect=None):
     return _gr_original_client_launch(self, quick_connect=enabled if quick_connect is None else bool(quick_connect))
 
 Api.client_launch = _gr_client_launch
+

@@ -23,7 +23,7 @@ HTML = os.path.join(ROOT, "frontend", "nether-glass-launcher-standalone.html")
 
 # 오래 걸리는 순서대로. e2e 가 가장 넓게 잡는다.
 SUITES = [
-    "e2e.js", "boot2.js", "modui.js", "libtest.js", "vertest.js",
+    "mod_inventory_ui.js", "e2e.js", "boot2.js", "modui.js", "libtest.js", "vertest.js",
     "vermenu.js", "fix5.js", "scroll.js", "upd.js", "terms.js",
     "logo.js", "canceltest.js", "memtest.js", "beta.js", "skinmodal.js", "taskui.js",
 ]
@@ -75,6 +75,8 @@ def contract():
     calls = set(re.findall(r"Bridge\.api\.([a-zA-Z_0-9]+)\(", html))
     calls |= set(re.findall(r"V3\(\)\.([a-zA-Z_0-9]+)\(", html))
     methods = set(re.findall(r"^    def ([a-zA-Z_0-9]+)\(", api, re.M))
+    # 필수 모드/접속 설정은 파일 하단에서 Api.method = function 으로 연결한다.
+    methods |= set(re.findall(r"^Api\.([a-zA-Z_0-9]+)\s*=", api, re.M))
     missing = sorted(calls - methods)
     if missing:
         fails.append("계약")
@@ -142,6 +144,7 @@ if __name__ == "__main__":
     compile_backend()
     auth_rules()
     py_rules("모드 스캔 규칙", "scantest.py", "모드 스캔")
+    py_rules("검색·선행 모드 관리", "mod_inventory_test.py", "모드 관리")
     py_rules("원격 허용 모드 정책", "policytest.py", "허용 모드 정책")
     py_rules("WebView2 없는 PC 안내", "webview2test.py", "WebView2 안내")
     py_rules("Fabric·Java 취소", "tasktest.py", "작업 취소")
@@ -155,3 +158,4 @@ if __name__ == "__main__":
         print(f"실패 {len(fails)}건: {', '.join(fails)}")
         sys.exit(1)
     print("전체 통과 ✅")
+

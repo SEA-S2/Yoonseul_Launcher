@@ -127,10 +127,20 @@ def get_latest_versions_from_hashes(hashes: list, game_version: str,
     }
     if loader:
         payload["loaders"] = [loader]
+    # 설치와 같은 채널 우선순위. 베타만 계속 알리고 정식을 다시 받는 루프 방지.
+    result = {}
+    pending = list(payload["hashes"])
     try:
-        return _post_json(f"{API_BASE}/version_files/update", payload) or {}
+        for channel in ("release", "beta", "alpha"):
+            if not pending:
+                break
+            batch = dict(payload, hashes=pending, version_types=[channel])
+            found = _post_json(f"{API_BASE}/version_files/update", batch) or {}
+            result.update({h: v for h, v in found.items() if h in pending and v})
+            pending = [h for h in pending if h not in result]
+        return result
     except Exception:
-        return {}
+        return result
 
 
 # sha1 계산 결과 캐시: (경로, mtime, size) → sha1
@@ -1095,3 +1105,4 @@ class ModRegistry:
     def get_installed_filename(self, mod_id: str) -> str | None:
         info = self.get(mod_id)
         return info["filename"] if info else None
+
