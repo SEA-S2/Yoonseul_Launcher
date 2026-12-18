@@ -4,16 +4,6 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - '*.py'
-      - '*.spec'
-      - 'frontend/**'
-      - 'assets/**'
-      - 'requirements.txt'
-      - 'launcher_config.json'
-      - 'tools/patch_launcher_agent.py'
-      - 'tools/prepare_girin_assets.py'
-      - 'tools/girin_required_*.json'
-      - 'tests/test_girin*'
       - '.github/workflows/build-mods.yml'
 
 permissions:
@@ -24,8 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-route:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Official 2.7.3 publishing is handled by publish-launcher-2.7.3.yml; manual builds do not overwrite releases.'
   build-launcher:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,20 +47,6 @@ jobs:
         run: python -m PyInstaller --noconfirm Yoonseul_Launcher.spec
       - uses: actions/upload-artifact@v4
         with:
-          name: Yoonseul_Launcher-2.7.2
+          name: Yoonseul_Launcher-manual
           path: dist/Yoonseul_Launcher.exe
           if-no-files-found: error
-      - name: Publish 2.7.2 release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view v2.7.2 *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create v2.7.2 --target $env:GITHUB_SHA --draft --title "2.7.2" --notes-file RELEASE_NOTES_2.7.2.md
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          gh release upload v2.7.2 dist/Yoonseul_Launcher.exe --clobber
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release edit v2.7.2 --title "2.7.2" --notes-file RELEASE_NOTES_2.7.2.md --draft=false --latest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
