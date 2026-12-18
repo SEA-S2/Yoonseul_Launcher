@@ -45,7 +45,7 @@ class ReleaseTests(unittest.TestCase):
             jar.writestr('fabric.mod.json', json.dumps({'id': api._GR_ITEMS[mid]['fabric_id'], 'version': version}))
 
     def test_release_metadata_and_default_connect(self):
-        self.assertEqual('2.7.2', app_meta.APP_VERSION)
+        self.assertEqual('2.7.4', app_meta.APP_VERSION)
         self.assertEqual('giraffemc.com', app_meta.SERVER_HOST)
         self.assertTrue(self.a.get_game_connection()['auto_connect'])
         self.assertNotEqual('<lambda>', preflight.check_app_update.__name__)
@@ -153,3 +153,4 @@ class ReleaseTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+

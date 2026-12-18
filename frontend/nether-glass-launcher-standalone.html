@@ -574,7 +574,7 @@ const DATA = {
     {id:"makeup-ultra-fast",title:"Makeup Ultra Fast",author:"MakeUp Team",downloads:"7.7M",state:"install",cat:"performance",color:"linear-gradient(140deg,#6DBE45,#3AD6D6)",blurb:"Shader visuals tuned for low-end hardware without gutting the look.",badges:[{label:"Iris",tone:"amethyst"},{label:"Performance",tone:"diamond"}]},
   ],
   news:[
-    {tag:"업데이트",tone:"grass",title:"윤슬 런처 2.7.3",body:"모드 검색 후 기본 목록 복원과 설치 개수 표시를 수정했습니다. 선행 모드도 라이브러리에서 관리할 수 있으며, 업데이트 반복 표시와 구버전 파일 정리를 개선했습니다."},
+    {tag:"업데이트",tone:"grass",title:"윤슬 런처 2.7.4",body:"모드 검색 후 기본 목록 복원과 설치 개수 표시를 수정했습니다. 선행 모드도 라이브러리에서 관리할 수 있으며, 업데이트 반복 표시와 구버전 파일 정리를 개선했습니다."},
     {tag:"알림",tone:"gold",title:"개발자 알림",body:"이 런처는 Garamisme님이 개발한 동글랜드 런처의 MIT 공개 소스를 기반으로 제작된 윤슬마을 전용 비공식 런처입니다. Mojang/Microsoft 및 기린월드의 공식 제품이 아닙니다. 오류 문의는 설정 탭 하단에 지원 채널을 이용해 주세요. 비공식 경로로 재배포된 파일은 지원하지 않습니다."},
   ],
   system:[
@@ -679,7 +679,7 @@ function bgFor(url, grad){
 }
 
 /* ================= STATE ================= */
-const NAV_ORDER=["play","skin","resourcepacks","mods","shaders","library","system"];
+const NAV_ORDER=["play","skin","resourcepacks","mods","shaders","packs","library","system"];
 const state={
   nav:"play", prevNav:"play",
   theme: localStorage.getItem("ng-theme") || "system",
@@ -689,6 +689,8 @@ const state={
   detail:null,        // {title, kind}
   ram: DATA.account.ram,
   shadersLoaded:false,
+  inventoryShaders:null, inventoryPacks:[], packs:[], packLoading:false, packToken:0, packCategory:"recommended",
+  libFilter:"mods", bundleChoices:{}, bundleConfirm:null, bundleBusy:false,
   managedMods:[],
   curatedMods:[],      // 첫 화면의 운영자 추천 모드 원본
   curatedCategories:[],
@@ -737,13 +739,19 @@ const state={
   clientCancelling:false,
 };
 function resolvedTheme(){ return state.theme==="system" ? (state.sysDark?"dark":"light") : state.theme; }
-function stOf(m){ return state.installs[m.title] || m.state; }
+function stOf(m){
+  const s=state.installs[m.title] || m.state;
+  return m._serverManaged && s==="update" ? "installed" : s;
+}
 function installedModCatalog(){
   const byId=new Map();
   (state.curatedMods.length?state.curatedMods:DATA.mods).concat(state.managedMods||[]).forEach(m=>byId.set(m.id,m));
   return [...byId.values()];
 }
-function findMod(title){ return DATA.mods.concat(installedModCatalog(),DATA.shaders).find(m=>m.title===title); }
+function libraryShaders(){return state.inventoryShaders===null?DATA.shaders:state.inventoryShaders;}
+function modInventory(){return installedModCatalog().filter(m=>m._kind!=="resourcepack");}
+function updateItems(){return modInventory().concat(libraryShaders(),state.inventoryPacks).filter(m=>!m._manual && stOf(m)==="update");}
+function findMod(title){ return DATA.mods.concat(state.packs,installedModCatalog(),libraryShaders(),state.inventoryPacks,DATA.shaders).find(m=>m.title===title); }
 
 /* ================= SCREENS (HTML strings) ================= */
 function badgesHTML(arr){return (arr||[]).map(b=>'<span class="badge" data-tone="'+(b.tone||"neutral")+'">'+esc(b.label)+'</span>').join("");}
@@ -767,50 +775,53 @@ function modCardHTML(m,kind){
       +'<div class="badge-row">'+badgesHTML(m.badges)+'</div>'
       +'<div style="flex:1"></div>'
       +'<div style="display:flex;justify-content:flex-end;padding-top:4px">'
-        +'<button class="install" data-state="'+s+'" '+(disabled?"disabled":"")+' data-install="'+esc(m.title)+'" data-id="'+esc(m.id||"")+'">'+(s==="update"?ic("arrow-up-circle",15):'<span aria-hidden="true">'+glyph+'</span>')+label+'</button>'
+        +(m._choicePreview?'<span class="badge" data-tone="'+(["installed","update"].includes(s)?"grass":"neutral")+'">'+(["installed","update"].includes(s)?"✓ 설치됨":"선택 설치")+'</span>':'<button class="install" data-state="'+s+'" '+(disabled?"disabled":"")+' data-install="'+esc(m.title)+'" data-id="'+esc(m.id||"")+'">'+(s==="update"?ic("arrow-up-circle",15):'<span aria-hidden="true">'+glyph+'</span>')+label+'</button>')
       +'</div>'
     +'</div>'
   +'</div>';
 }
 
-function contentSub(kind){ return kind==="shaders"?"Iris 셰이더팩을 설치하고 관리하세요":"모드를 검색·설치하고 최신으로 유지하세요"; }
+function contentSub(kind){ if(kind==="packs")return "리소스팩을 검색·설치하세요. 적용·해제·우선순위는 게임 설정에서, 직접 파일 관리는 왼쪽 리소스팩 메뉴에서 변경합니다"; return kind==="shaders"?"Iris 셰이더팩을 설치하고 관리하세요":"필수모드를 먼저 설치하고, 나머지는 원하는 기능만 선택하세요"; }
 function contentToolsHTML(kind){
-  return '<div class="search" style="width:280px">'+ic("search",18)+'<input id="search-input" placeholder="'+(kind==="shaders"?"셰이더팩":"모드")+' 검색…" value="'+esc(state.q||"")+'"/></div>'
+  return '<div class="search" style="width:clamp(170px,25vw,280px)">'+ic("search",18)+'<input id="search-input" placeholder="'+(kind==="shaders"?"셰이더팩":kind==="packs"?"리소스팩":"모드")+' 검색…" value="'+esc(state.q||"")+'"/></div>'
     +(kind==="shaders"
       ? '<button class="btn" data-act="shader-folder"'+((Bridge.live && state.shaderReady && !state.shaderReady.folder)?' disabled title="Iris 설치 후 마크 1회 실행 필요"':'')+'>'+ic("folder-open",18)+'폴더</button>'
-      : '<button class="btn" data-act="mods-folder">'+ic("folder-open",18)+'폴더</button>');
+      : '<button class="btn" data-act="'+(kind==="packs"?"rp-folder":"mods-folder")+'">'+ic("folder-open",18)+'폴더</button>');
 }
 function contentBodyHTML(kind){
-  const items = kind==="shaders"?DATA.shaders:DATA.mods;
+  const items = kind==="shaders"?DATA.shaders:kind==="packs"?state.packs:DATA.mods.filter(m=>m._kind!=="resourcepack");
   const q=(state.q||"").toLowerCase();
   const filtered=items.filter(m=>{
-    const catOk = state.cat==="all"
-      || (kind==="shaders" ? (m._cats && m._cats.includes(state.cat)) : m.cat===state.cat);
+    if(kind==="mods" && bundleMember(m.id))return false;
+    const catOk = kind==="packs" ? (state.packCategory==="all" || state.packCategory==="recommended"&&m._recommended || m._packCategory===state.packCategory) : kind==="shaders"
+      ? (state.cat==="all" || (m._cats && m._cats.includes(state.cat)))
+      : (state.cat==="all" ? (!m.required || m._external)
+         : state.cat==="필수" ? !!m.required : m.cat===state.cat);
     return catOk && (m._external||q===""||m.title.toLowerCase().includes(q));
   });
   const shaderLoading = kind==="shaders" && Bridge.live && !state.shadersLoaded;
-  const modLoading = kind==="mods" && state.modSearchLoading;
-  const notice=(kind==="shaders" && Bridge.live && state.shaderReady && !state.shaderReady.ready)
+  const modLoading = (kind==="mods" && state.modSearchLoading)||(kind==="packs" && state.packLoading);
+  const notice=kind==="mods"
+    ? '<div class="tile" data-mod-choice-notice style="padding:14px 18px;margin-bottom:18px;color:var(--text-body);font-size:var(--text-sm);line-height:1.7"><strong>필수모드만 먼저 설치해 주세요.</strong><br>그 외 모드는 원하는 기능만 골라 설치하는 선택사항입니다. <strong>전부 설치할 필요는 없습니다.</strong></div>'
+    : kind==="packs"&&state.packCategory==="recommended" ? '<div class="tile" style="padding:14px 18px;margin-bottom:18px"><strong>추천 리소스팩</strong><div style="margin-top:6px;color:var(--text-muted);font-size:var(--text-sm)">원하는 리소스팩만 골라 설치해 주세요.</div></div>'
+    : (kind==="shaders" && Bridge.live && state.shaderReady && !state.shaderReady.ready)
     ? '<div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:18px;padding:12px 14px;border-radius:10px;background:var(--tint-gold-fill,rgba(244,193,60,.1));border:1px solid var(--tint-gold-edge,rgba(244,193,60,.3));color:var(--tint-gold-text,#b8860b);font-size:var(--text-sm)">'+ic("alert-triangle",16)+'<span>'+esc(state.shaderReady.reason)+' 그때까지 설치가 제한됩니다.</span></div>'
     : '';
+  const choices=kind==="mods"?bundleChoicesHTML():"";
   const gridInner = (shaderLoading || modLoading)
-    ? '<div style="text-align:center;color:var(--text-muted);padding:64px 0;font-size:var(--text-md)">'+(kind==="shaders"?'셰이더 목록':'Modrinth 모드')+'을 불러오는 중…</div>'
-    : (filtered.length===0
-    ? '<div style="text-align:center;color:var(--text-muted);padding:64px 0;font-size:var(--text-md)">“'+esc(state.q||"")+'”에 해당하는 '+(kind==="shaders"?"셰이더팩":"모드")+'이 없습니다.</div>'
+    ? '<div style="text-align:center;color:var(--text-muted);padding:64px 0;font-size:var(--text-md)">'+(kind==="shaders"?'셰이더 목록':kind==="packs"?'리소스팩 목록':'Modrinth 모드')+'을 불러오는 중…</div>'
+    : (filtered.length===0 && choices ? "" : filtered.length===0
+    ? '<div style="text-align:center;color:var(--text-muted);padding:64px 0;font-size:var(--text-md)">“'+esc(state.q||"")+'”에 해당하는 '+(kind==="shaders"?"셰이더팩":kind==="packs"?"리소스팩":"모드")+'이 없습니다.</div>'
     : '<div class="grid" id="mod-grid">'+filtered.map(m=>modCardHTML(m,kind)).join("")+'</div>');
-  return notice+gridInner;
+  return notice+choices+gridInner;
 }
 function browseScreen(kind){
-  return '<div style="padding:24px">'
-    +'<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:20px;flex-wrap:wrap">'
-      +'<div><div style="display:flex;align-items:baseline;gap:16px">'
-        +'<button class="ct-name" data-content="mods" data-active="'+(kind==="mods")+'">모드</button>'
-        +'<button class="ct-name" data-content="shaders" data-active="'+(kind==="shaders")+'">셰이더팩</button>'
-      +'</div><div class="page-sub" id="content-sub">'+contentSub(kind)+'</div></div>'
-      +'<div id="content-tools" style="display:flex;gap:10px;align-items:center">'+contentToolsHTML(kind)+'</div>'
-    +'</div>'
-    +'<div id="content-body">'+contentBodyHTML(kind)+'</div>'
-  +'</div>';
+  const title=kind==="shaders"?"셰이더팩":kind==="packs"?"리소스팩":"모드";
+  const tabs=[["mods","모드","blocks"],["shaders","셰이더팩","sun"],["packs","리소스팩","layers"]];
+  return '<div style="padding:24px"><div style="display:flex;gap:8px;margin-bottom:18px">'+tabs.map(t=>'<button class="tab content-kind-tab" data-content="'+t[0]+'" data-active="'+(kind===t[0])+'" style="font-size:var(--text-sm)">'+ic(t[2],15)+t[1]+'</button>').join("")+'</div>'
+    +'<div data-content-header style="display:grid;grid-template-columns:minmax(130px,1fr) auto;align-items:center;gap:16px;margin-bottom:10px"><h1 class="page-h1" id="content-title" style="margin:0">'+title+'</h1><div id="content-tools" style="display:flex;gap:10px;align-items:center;flex-wrap:nowrap">'+contentToolsHTML(kind)+'</div></div>'
+    +'<div class="page-sub" id="content-sub" style="margin-bottom:18px">'+contentSub(kind)+'</div>'
+    +'<div id="content-body">'+contentBodyHTML(kind)+'</div></div>';
 }
 
 /* 콘텐츠 탭 내 모드⇄셰이더팩 전환: 제목(.ct-name)은 유지해 크기가 부드럽게 바뀌고,
@@ -818,9 +829,11 @@ function browseScreen(kind){
 function contentSwitch(kind){
   if(state.nav===kind) return;
   resetModSearch();
-  state.prevNav=state.nav; state.nav=kind; state.contentKind=kind; state.cat="all"; state.q="";
+  if(kind==="packs")state.packCategory="recommended";
+  state.prevNav=state.nav; state.nav=kind; state.contentKind=kind; state.cat=kind==="mods"?initialModCategory():"all"; state.q="";
   renderSidebar();
-  document.querySelectorAll('.ct-name').forEach(b=>b.setAttribute('data-active', b.getAttribute('data-content')===kind));
+  document.querySelectorAll('.content-kind-tab').forEach(b=>b.setAttribute('data-active', b.getAttribute('data-content')===kind));
+  const heading=document.getElementById("content-title");if(heading)heading.textContent=kind==="shaders"?"셰이더팩":kind==="packs"?"리소스팩":"모드";
   const sub=document.getElementById("content-sub"); if(sub) sub.textContent=contentSub(kind);
   const tools=document.getElementById("content-tools"); if(tools) tools.innerHTML=contentToolsHTML(kind);
   renderCatbar();
@@ -829,6 +842,7 @@ function contentSwitch(kind){
   if(kind==="shaders" && Bridge.live && (!state.shadersLoaded || DATA.shaders.length===0)){ loadShaders(); }
   else if(kind==="shaders" && Bridge.live){ refreshShaderStatuses(); }
   if(kind==="shaders" && Bridge.live){ loadShaderReady(); }
+  if(kind==="packs"){state.packCategory="recommended";if(Bridge.live)loadPackCatalog("");}
 }
 function serverTileHTML(){
   const s=state.server;
@@ -844,9 +858,9 @@ function serverTileHTML(){
     +'<div style="font-size:var(--text-xs);color:var(--text-muted);margin-top:3px">'+esc(sub)+'</div></div></div></div>';
 }
 function playScreen(){
-  const iMods=installedModCatalog().filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length+(state.extraMods||[]).length;
-  const iSh=DATA.shaders.filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length;
-  const upd=installedModCatalog().concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
+  const iMods=modInventory().filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length+(state.extraMods||[]).length;
+  const iSh=libraryShaders().filter(m=>{const s=stOf(m);return s==="installed"||s==="update";}).length;
+  const upd=updateItems().length;
   const stats=[["설치된 모드",iMods,"blocks"],["셰이더팩",iSh,"sun"],["업데이트 가능",upd,"arrow-up-circle"]];
   return '<div style="padding:32px;display:flex;flex-direction:column;gap:24px">'
     +'<div class="hero">'
@@ -870,18 +884,18 @@ function playScreen(){
   +'</div>';
 }
 
-function libRowHTML(m,kind){const s=stOf(m);
+function libRowHTML(m,kind){kind=m._kind==="shader"?"shaders":m._kind==="resourcepack"?"packs":kind;const s=stOf(m);
   return '<div class="librow" data-open="'+esc(m.title)+'" data-kind="'+kind+'">'
     +'<div class="libthumb" style="'+bgFor(m.icon,m.color)+'"></div>'
     +'<div style="flex:1;min-width:0">'
       +'<div style="display:flex;align-items:center;gap:8px"><span style="font-size:var(--text-md);font-weight:700;color:var(--text-strong)">'+esc(m.title)+'</span>'
-      +'<span class="badge" data-tone="'+(kind==="shaders"?"amethyst":"grass")+'">'+(kind==="shaders"?"셰이더팩":"모드")+'</span>'
+      +'<span class="badge" data-tone="'+(kind==="shaders"?"amethyst":"grass")+'">'+(kind==="shaders"?"셰이더팩":m._serverManaged?"필수":m._kind==="resourcepack"?"리소스팩":m._dependency&&!m.required?"선행 모드":"모드")+'</span>'
       +(s==="update"?'<span class="badge" data-tone="gold">업데이트 있음</span>':'')+'</div>'
       +'<div style="font-size:var(--text-xs);color:var(--text-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+(m.author?("by "+esc(m.author)+" · "):"")+'↓ '+esc(m.downloads)+'</div>'
     +'</div>'
     +'<div style="display:flex;gap:8px;flex:0 0 auto" data-stop="1">'
       +(s==="update"?'<button class="install install--sm" data-state="update" data-install="'+esc(m.title)+'" data-id="'+esc(m.id||"")+'">'+ic("arrow-up-circle",15)+'업데이트</button>':'')
-      +'<button class="btn btn--danger btn--sm" data-modrm="'+esc(m.title)+'" data-id="'+esc(m.id||"")+'">'+ic("trash-2",16)+'제거</button>'
+      +(m._serverManaged?'<span class="badge" data-tone="neutral">게임에서 자동 업데이트</span>':'<button class="btn btn--danger btn--sm" data-modrm="'+esc(m.title)+'" data-id="'+esc(m.id||"")+'">'+ic("trash-2",16)+'제거</button>')
     +'</div>'
   +'</div>';}
 /* 서버가 금지한 모드가 설치돼 있으면 알린다. 지우는 건 사용자 몫(라이브러리에 '서버 금지' 뱃지로 남음) */
@@ -912,30 +926,22 @@ async function extraModDelete(filename){
   catch(e){ flash("제거하지 못했습니다"); }
 }
 function libraryScreen(){
-  const inst=m=>{const s=stOf(m);return s==="installed"||s==="update";};
-  /* 검색 중 DATA.mods는 검색 결과로 교체되므로 라이브러리는 원본 카탈로그를 본다. */
-  const libraryMods=installedModCatalog();
-  const iMods=libraryMods.filter(inst), iSh=DATA.shaders.filter(inst), iExt=state.extraMods||[];
-  const f=state.libFilter||"all";
-  const chips=[["all","전체",iMods.length+iExt.length+iSh.length],["mods","모드",iMods.length+iExt.length],["shaders","셰이더팩",iSh.length]];
-  const rowHTML=libRowHTML;
-  const showMods=f!=="shaders", showSh=f!=="mods";
-  const empty=(showMods?iMods.length+iExt.length:0)+(showSh?iSh.length:0)===0;
-  let body;
-  if(empty){body='<div class="tile" style="padding:48px;text-align:center"><div style="color:var(--text-muted);font-size:var(--text-md)">아직 설치된 항목이 없습니다.</div><div style="color:var(--text-faint);font-size:var(--text-sm);margin-top:6px">모드 또는 셰이더팩 탭에서 콘텐츠를 추가하세요.</div></div>';}
-  else{
-    body='<div style="display:flex;flex-direction:column;gap:22px">';
-    if(showMods)body+='<div><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--text-body)">'+ic("blocks",18)+'<span style="font-size:var(--text-md);font-weight:700;color:var(--text-strong)">모드</span><span class="mono" style="font-size:var(--text-xs);color:var(--text-faint)">'+iMods.length+'</span></div>'+(iMods.length?'<div style="display:flex;flex-direction:column;gap:10px">'+iMods.map(m=>rowHTML(m,"mods")).join("")+'</div>':'<div class="tile" style="padding:18px;color:var(--text-muted);font-size:var(--text-sm)">런처가 관리하는 설치 모드가 없습니다.</div>')+'</div>';
-    if(showMods&&iExt.length)body+='<div><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--text-body)">'+ic("folder-open",18)+'<span style="font-size:var(--text-md);font-weight:700;color:var(--text-strong)">직접 추가한 모드</span><span class="mono" style="font-size:var(--text-xs);color:var(--text-faint)">'+iExt.length+'</span></div><div style="display:flex;flex-direction:column;gap:10px">'+iExt.map(extraModRowHTML).join("")+'</div></div>';
-    if(showSh&&iSh.length)body+='<div><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;color:var(--text-body)">'+ic("sun",18)+'<span style="font-size:var(--text-md);font-weight:700;color:var(--text-strong)">셰이더팩</span><span class="mono" style="font-size:var(--text-xs);color:var(--text-faint)">'+iSh.length+'</span></div><div style="display:flex;flex-direction:column;gap:10px">'+iSh.map(m=>rowHTML(m,"shaders")).join("")+'</div></div>';
-    body+='</div>';
+  const inst=m=>["installed","update"].includes(stOf(m));
+  const mods=modInventory().filter(inst),shaders=libraryShaders().filter(inst),packs=state.inventoryPacks.filter(inst),extra=state.extraMods||[];
+  const updates=updateItems(),f=state.libFilter||"mods";
+  const chips=[["mods","모드",mods.length+extra.length],["shaders","셰이더팩",shaders.length],["packs","리소스팩",packs.length],["updates","업데이트",updates.length]];
+  const section=(title,rows,kind,dep)=>rows.length?'<div '+(dep?'data-dependency-section':'')+'><div style="font-weight:700;margin:12px 0">'+esc(title)+' · '+rows.length+'</div>'+(dep?'<div style="font-size:var(--text-sm);color:var(--text-muted);margin-bottom:12px">다른 모드 실행에 필요한 구성요소입니다.</div>':'')+'<div style="display:flex;flex-direction:column;gap:10px">'+rows.map(m=>m._manual?'<div class="tile" style="padding:18px">'+esc(m.title)+' <span class="badge">직접 추가 · 업데이트 확인 불가</span> <button class="btn" '+(m._kind==="shader"?'data-act="shader-folder"':'data-nav="resourcepacks"')+'>관리</button></div>':libRowHTML(m,kind)).join("")+'</div></div>':"";
+  let body="";
+  if(f==="mods"||f==="all"){
+    body+=section("모드",mods.filter(m=>!m._dependency||m.required),"mods");
+    if(extra.length)body+='<div><div style="font-weight:700;margin:12px 0">직접 추가한 모드 · '+extra.length+'</div>'+extra.map(extraModRowHTML).join("")+'</div>';
+    body+=section("선행 모드",mods.filter(m=>m._dependency&&!m.required),"mods",true);
   }
-  return '<div style="padding:32px">'
-    +'<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:18px;flex-wrap:wrap">'
-      +'<div><h1 class="page-h1">라이브러리</h1><div class="page-sub">설치된 모드와 셰이더팩을 관리하세요</div></div>'
-      +'<div style="display:flex;gap:6px">'+chips.map(c=>'<button class="tab" data-active="'+(f===c[0])+'" data-libfilter="'+c[0]+'">'+c[1]+'<span class="cnt">'+c[2]+'</span></button>').join("")+'</div>'
-    +'</div>'+body
-  +'</div>';
+  if(f==="shaders"||f==="all")body+=section("셰이더팩",shaders,"shaders");
+  if(f==="packs"||f==="all")body+=section("리소스팩",packs,"packs");
+  if(f==="updates")body=section("업데이트 가능",updates,"mods");
+  if(!body)body='<div class="tile" style="padding:32px;color:var(--text-muted)">'+(f==="updates"?'업데이트할 항목이 없습니다.':'설치된 항목이 없습니다.')+'</div>';
+  return '<div style="padding:32px"><h1 class="page-h1">라이브러리</h1><div class="page-sub">설치한 콘텐츠와 업데이트를 종류별로 확인하세요</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin:18px 0">'+chips.map(c=>'<button class="tab" data-active="'+(f===c[0])+'" data-libfilter="'+c[0]+'">'+c[1]+'<span class="cnt">'+c[2]+'</span></button>').join("")+'</div><div style="display:flex;flex-direction:column;gap:18px">'+body+'</div></div>';
 }
 
 /* 런처 동작 설정 — Windows 시작 시 실행 */
@@ -1046,6 +1052,7 @@ function screenHTML(){
   if(state.booting) return loadingScreen();
   switch(state.nav){
     case "play":return playScreen();
+    case "packs":return browseScreen("packs");
     case "mods":return browseScreen("mods");
     case "shaders":return browseScreen("shaders");
     case "resourcepacks":return resourcepacksScreen();
@@ -1183,12 +1190,12 @@ function renderModal(){
     +'<div class="mbody">'
       +'<div class="metagrid">'
         +metacell("box","설치된 버전", installedVerText(m), "mono", "installed-version")
-        +metacell("tag","최신 버전",m._latest||m._version||verFor(m.title),"mono","version")
+        +(m._serverManaged ? metacell("tag","업데이트 관리","게임 내 공식 업데이트","","update-management") : metacell("tag","최신 버전",m._latest||m._version||verFor(m.title),"mono","version"))
         +metacell(compat?"shield-check":"shield-alert","호환성",compat?"호환됨":"호환 안 됨",compat?"emerald":"redstone")
       +'</div>'
       +'<div style="display:flex;gap:18px;font-size:var(--text-xs);color:var(--text-muted);flex-wrap:wrap" class="mono">'
         +'<span>'+ic("download",13)+' '+esc(m.downloads)+'</span>'
-        +'<span>'+ic("box",13)+' '+(kind==="shaders"?"셰이더팩":"모드")+'</span>'
+        +'<span>'+ic("box",13)+' '+(kind==="shaders"?"셰이더팩":m._serverManaged?"필수":m._kind==="resourcepack"?"리소스팩":m._dependency&&!m.required?"선행 모드":"모드")+'</span>'
         +(m.author?'<span data-meta="author">'+ic("user",13)+' '+esc(m.author)+'</span>':'')
       +'</div>'
       +'<div><div class="eyebrow" style="margin-bottom:6px">설명</div><p style="font-size:var(--text-base);color:var(--text-body);line-height:var(--lh-relaxed)">'+esc(m.blurb||"")+'</p></div>'
@@ -1234,6 +1241,7 @@ function modalActionHTML(m){
   const removeBtn = '<button class="btn btn--danger" data-modrm="'+esc(m.title)+'">'+ic("trash-2",18)+'제거</button>';
 
   if(s==="installed"){
+    if(m._serverManaged)return '<span style="font-size:var(--text-sm);color:var(--text-muted)">게임 실행 후 공식 업데이트로 관리됩니다.</span><button class="btn" disabled>'+ic("check",18)+'설치됨</button>';
     return removeBtn + verBtn
       +'<button class="btn" disabled>'+ic("check",18)+'설치됨</button>';
   }
@@ -1294,7 +1302,7 @@ function placeVerMenu(id){
     menu.setAttribute("data-place", r.top < need ? "down" : "up");
   });
 }
-function findModById(id){ return DATA.mods.concat(installedModCatalog(),DATA.shaders).find(m=>m.id===id); }
+function findModById(id){ return DATA.mods.concat(state.packs,installedModCatalog(),libraryShaders(),state.inventoryPacks,DATA.shaders).find(m=>m.id===id); }
 function refreshModalActionById(id){
   const m=findModById(id); if(m) refreshModalAction(m);
 }
@@ -1321,7 +1329,7 @@ async function pickVersion(id, versionId){
     }
   }catch(e){ flash("버전 변경 오류: "+e); }
   m._busy=false; state.verBusy=false;
-  if(m._kind!=="shader" && Bridge.live)refreshInstalledMods();
+  if(Bridge.live)refreshInstalledMods();
   refreshModalAction(m);
   /* renderScreen() 은 화면을 통째로 다시 그려 스크롤이 맨 위로 올라간다.
      해당 카드만 제자리 갱신한다. */
@@ -1347,9 +1355,9 @@ function refreshModalAction(m){
 
 /* ================= RENDER ================= */
 function renderSidebar(){
-  const upd=installedModCatalog().concat(DATA.shaders).filter(m=>stOf(m)==="update").length;
+  const upd=updateItems().length;
   const items=[["play","플레이","play",null],["skin","스킨","user",null],["resourcepacks","리소스팩","layers",null],["content","콘텐츠","blocks",null],["library","라이브러리","library",upd||null],["system","설정","settings",null]];
-  const navOn=id=>id==="content"?(state.nav==="mods"||state.nav==="shaders"):state.nav===id;
+  const navOn=id=>id==="content"?(state.nav==="mods"||state.nav==="shaders"||state.nav==="packs"):state.nav===id;
   document.getElementById("nav-list").innerHTML=items.map(it=>
     '<button class="navitem" data-nav="'+it[0]+'" data-active="'+navOn(it[0])+'">'
     +(navOn(it[0])?'<span class="spine"></span>':'')
@@ -1362,10 +1370,10 @@ function renderSidebar(){
 }
 function renderCatbar(){
   const holder=document.getElementById("catbar-holder");
-  if(state.nav!=="mods"&&state.nav!=="shaders"){holder.innerHTML="";return;}
-  const cats=state.nav==="shaders"?DATA.shaderCategories:DATA.categories;
+  if(state.nav!=="mods"&&state.nav!=="shaders"&&state.nav!=="packs"){holder.innerHTML="";return;}
+  const cats=state.nav==="packs"?packCategories():state.nav==="shaders"?DATA.shaderCategories:DATA.categories;
   holder.innerHTML='<div class="catbar"><div class="tabs">'+cats.map(c=>
-    '<button class="tab" data-active="'+(state.cat===c.id)+'" data-cat="'+esc(c.id)+'">'+ic(c.icon,16)+esc(c.label)+'<span class="cnt">'+esc(c.count)+'</span></button>').join("")+'</div></div>';
+    '<button class="tab" data-active="'+((state.nav==="packs"?state.packCategory:state.cat)===c.id)+'" data-cat="'+esc(c.id)+'">'+ic(c.icon,16)+esc(c.label)+'<span class="cnt">'+esc(c.count)+'</span></button>').join("")+'</div></div>';
 }
 let __animUntil=0;
 function renderScreen(anim){
@@ -1499,6 +1507,10 @@ function flash(msg){
 /* 특정 항목만 제자리 갱신 — 전체 재렌더 없이 해당 카드/행만 교체.
    설치·삭제 시 화면 껌벅임과 스크롤 튐을 방지한다. */
 function refreshItemInPlace(m, kind){
+  for(const list of [state.inventoryShaders||[],state.inventoryPacks,state.packs]){
+    const item=list.find(x=>x.id===m.id);if(item&&item!==m)Object.assign(item,{state:m.state,_installedVersion:m._installedVersion,_latest:m._latest,_filename:m._filename});
+  }
+
   /* 검색 결과에서 상태를 바꿔도 라이브러리용 원본 카탈로그에 동기화한다. */
   if(kind==="mods" && state.curatedMods){
     const original=installedModCatalog().find(x=>x.id===m.id);
@@ -1511,7 +1523,7 @@ function refreshItemInPlace(m, kind){
   const sel='[data-open="'+String(m.title).replace(/"/g,'\\"')+'"]';
   // 브라우즈 그리드 카드
   document.querySelectorAll('.modcard'+sel).forEach(function(el){
-    const w=document.createElement('div'); w.innerHTML=modCardHTML(m,kind);
+    const w=document.createElement('div'); w.innerHTML=modCardHTML(el.closest('[data-choice-group]')?Object.assign({},m,{_choicePreview:true}):m,kind);
     if(w.firstElementChild) el.replaceWith(w.firstElementChild);
   });
   // 라이브러리 행 (제거되면 사라지고, 아니면 갱신)
@@ -1542,11 +1554,15 @@ async function doRemove(title){
   }catch(e){ flash("제거 오류: "+e); }
   m._busy=false;
   refreshModalAction(m); refreshItemInPlace(m, isShader?"shaders":"mods"); renderSidebar();
+  refreshInstalledMods();
 }
 
 async function doInstall(title){
   const m=findMod(title);if(!m)return;const s=stOf(m);
   if(s==="unavailable"||m._busy)return;
+  if(Bridge.live&&s!=="update"&&bundleMember(m.id)){
+    for(const [group,g] of Object.entries(MOD_CHOICES))for(const [choice,c] of Object.entries(g.choices))if(c.ids.includes(m.id)){await applyBundleChoice(group,false,choice);return;}
+  }
   const kind = m._kind==="shader" ? "shaders" : "mods";
 
   // ── 브라우저 폴백(pywebview 없음): 로컬 토글 + 제자리 갱신 ──
@@ -1578,6 +1594,7 @@ async function doInstall(title){
         // Modrinth 가 알려준 필수 의존 모드(카탈로그 밖)도 함께 설치된다
         const deps=(res.deps||[]);
         let msg="설치됨: "+title;
+        if(m._kind==="resourcepack")msg+=" · 게임 내 리소스팩 설정에서 적용해 주세요";
         if(extra.length||deps.length){
           const n=extra.length+deps.length;
           msg+=" (필수 모드 "+n+"개 함께 설치)";
@@ -1604,7 +1621,7 @@ async function doInstall(title){
   }catch(err){ flash("오류: "+err); }
   m._busy=false;
   delete state.progress[m.id];
-  if(!isShader)refreshInstalledMods();
+  refreshInstalledMods();
   refreshItemInPlace(m,kind);   // 최종 상태로 카드만 갱신
   renderSidebar();
   if(state.detail){ refreshModalAction(m); }
@@ -1616,10 +1633,10 @@ function handleModError(res){
 function setNav(nav){
   // '콘텐츠' 탭은 내부적으로 모드/셰이더팩 nav 를 재사용한다 (마지막 선택 기억)
   if(nav==="content") nav=state.contentKind||"mods";
-  if(nav==="mods"||nav==="shaders") state.contentKind=nav;
+  if(nav==="mods"||nav==="shaders"||nav==="packs") state.contentKind=nav;
   if(nav===state.nav)return;
   resetModSearch();
-  state.prevNav=state.nav;state.nav=nav;state.cat="all";state.q="";
+  state.prevNav=state.nav;state.nav=nav;state.cat=nav==="mods"?initialModCategory():"all";state.q="";
   renderSidebar();renderCatbar();renderScreen(true);
   // Shaders 탭 최초 진입 → 백엔드에서 목록 lazy-load
   if(nav==="shaders" && Bridge.live && (!state.shadersLoaded || DATA.shaders.length===0)){ loadShaders(); }
@@ -1627,6 +1644,8 @@ function setNav(nav){
      (탐색기에서 직접 지운 셰이더가 계속 '설치됨' 으로 남던 문제) */
   else if(nav==="shaders" && Bridge.live){ refreshShaderStatuses(); }
   if(nav==="shaders" && Bridge.live){ loadShaderReady(); }
+  if(nav==="packs"){state.packCategory="recommended";if(Bridge.live)loadPackCatalog("");}
+  if(nav==="library" && Bridge.live)refreshInstalledMods();
   if(nav==="system" && !state.mem){ loadMemory(); }
   if(nav==="system" && !state.win){ loadWindow(); }
   if(nav==="system" && !state.appSettings){ loadAppSettings(); }
@@ -1648,6 +1667,9 @@ function setTheme(t){
 }
 function toggleTheme(){ setTheme(resolvedTheme()==="light"?"dark":"light"); }
 function setCat(cat){
+  if(state.nav==="packs"){
+    state.packCategory=cat;renderCatbar();const body=document.getElementById("content-body");if(body)body.innerHTML=contentBodyHTML("packs");return;
+  }
   if(cat===state.cat)return;
   state.cat=cat;
   // update tab active states
@@ -1669,7 +1691,7 @@ document.addEventListener("click",function(e){
   if(state.verMenu && !e.target.closest('[data-ver="menu"]') && !e.target.closest(".ver-menu")){
     const id=state.verMenu; state.verMenu=null; refreshModalActionById(id);
   }
-  const t=e.target.closest("[data-nav],[data-cat],[data-install],[data-open],[data-close-modal],[data-close-update],[data-update-install],[data-theme-set],[data-update],[data-flash],[data-libfilter],[data-launch],[data-verchip],[data-act],[data-rp],[data-content],[data-project],[data-gate],[data-acct],[data-client],[data-skin],[data-skinm],[data-ver],[data-mem],[data-win],[data-modrm],[data-extrarm],[data-task],[data-appset],#theme-steve,.wc");
+  const t=e.target.closest("[data-bundle-apply],[data-bundle-confirm],[data-bundle-cancel],[data-nav],[data-cat],[data-install],[data-open],[data-close-modal],[data-close-update],[data-update-install],[data-theme-set],[data-update],[data-flash],[data-libfilter],[data-launch],[data-verchip],[data-act],[data-rp],[data-content],[data-project],[data-gate],[data-acct],[data-client],[data-skin],[data-skinm],[data-ver],[data-mem],[data-win],[data-modrm],[data-extrarm],[data-task],[data-appset],#theme-steve,.wc");
   if(!t)return;
   /* 오버레이 배경 클릭만 '닫기'로 취급 — 모달 내부(data-stop) 클릭이
      closest 로 오버레이까지 번져 닫히는 것 방지 (v2.1 잠복 버그 수정) */
@@ -1800,12 +1822,16 @@ document.addEventListener("click",function(e){
   if(t.hasAttribute("data-content")){contentSwitch(t.getAttribute("data-content"));return;}
   if(t.hasAttribute("data-nav")){setNav(t.getAttribute("data-nav"));return;}
   if(t.hasAttribute("data-cat")){setCat(t.getAttribute("data-cat"));return;}
+  if(t.hasAttribute("data-bundle-apply")){applyBundleChoice(t.getAttribute("data-bundle-apply"),false,t.getAttribute("data-choice-value"));return;}
+  if(t.hasAttribute("data-bundle-confirm")){applyBundleChoice(t.getAttribute("data-bundle-confirm"),true);return;}
+  if(t.hasAttribute("data-bundle-cancel")){state.bundleConfirm=null;renderScreen(false);return;}
   if(t.hasAttribute("data-libfilter")){state.libFilter=t.getAttribute("data-libfilter");renderScreen(false);return;}
   if(t.hasAttribute("data-open")){state.detail={title:t.getAttribute("data-open"),kind:t.getAttribute("data-kind")};renderModal();loadDetail(t.getAttribute("data-open"));return;}
 });
 document.addEventListener("input",function(e){
   if(e.target.id==="search-input"){
     state.q=e.target.value;
+    if(state.nav==="packs" && Bridge.live){queuePackSearch(state.q);return;}
     if(state.nav==="mods" && Bridge.live){
       queueModSearch(state.q);
       return;
@@ -1819,6 +1845,8 @@ document.addEventListener("input",function(e){
 });
 /* 슬라이더에서 손을 뗄 때만 저장 */
 document.addEventListener("change",function(e){
+  if(e.target.hasAttribute("data-bundle-choice"))state.bundleChoices[e.target.getAttribute("data-bundle-choice")]=e.target.value;
+
   if(e.target && e.target.id==="mem-range"){ memCommit(+e.target.value); }
   if(e.target && (e.target.id==="win-w"||e.target.id==="win-h") && state.win){
     const wi=document.getElementById("win-w"), hi=document.getElementById("win-h");
@@ -1883,10 +1911,13 @@ const GRAD = [
 function gradientFor(id){let h=0;for(let i=0;i<id.length;i++)h=(h*31+id.charCodeAt(i))>>>0;return GRAD[h%GRAD.length];}
 function buildBadges(m){
   const b=[{label:"Fabric",tone:"grass"}];
-  if((m.tags||[]).includes("추천")) b.push({label:"추천",tone:"emerald"});
+
   if(m.banned)b.push({label:"서버 금지",tone:"redstone"});
   if(m.required)b.push({label:"필수",tone:"gold"});
-  else b.push({label:m.category,tone:"neutral"});
+  else {
+    b.push({label:"선택",tone:"neutral"});
+    if(m.category) b.push({label:m.category,tone:"neutral"});
+  }
   return b;
 }
 
@@ -1895,7 +1926,7 @@ function applyCatalog(cat){
   // 카테고리 (전체 → id "all" 로 맞춰 기존 '전체' 필터 로직 재사용)
   DATA.categories.length=0;
   (cat.categories||[]).forEach(c=>{
-    DATA.categories.push({ id:(c==="전체"?"all":c), label:c, icon:CAT_ICON[c]||"layout-grid", count:0 });
+    DATA.categories.push({ id:(c==="전체"?"all":c), label:(c==="전체"?"선택 모드":c), icon:CAT_ICON[c]||"layout-grid", count:0 });
   });
   // 모드
   DATA.mods.length=0;
@@ -1910,6 +1941,7 @@ function applyCatalog(cat){
       state:"install",                             // scan 전 기본값
       cat:m.category,
       required:!!m.required,
+      _serverManaged:!!m.server_managed,
       color:gradientFor(m.id),
       icon:null, image:null,          // get_mod_media 로 채움
       blurb:(m.description||"").split("\n")[0],     // 첫 줄만 요약
@@ -1918,15 +1950,19 @@ function applyCatalog(cat){
       _group:m.exclusive_group||null,
       _hasSlug:!!m.has_slug,
       _banned:!!m.banned,
-      _kind:"mod",
+      _kind:m.kind==="resourcepack"?"resourcepack":"mod",
+      _dependency:!!m.is_dependency && !m.required,
     });
   });
+  // 필수 설치 화면이 먼저 보이고, 전체 탭은 선택 모드만 안내한다.
+  DATA.categories.sort((a,b)=>(a.id==="필수"?-1:0)-(b.id==="필수"?-1:0));
   // 카테고리별 개수 채우기
   DATA.categories.forEach(c=>{
-    c.count = (c.id==="all") ? DATA.mods.length
-      : DATA.mods.filter(m=>m.cat===c.id).length;
+    c.count = (c.id==="all") ? DATA.mods.filter(m=>!m.required && m._kind!=="resourcepack").length
+      : c.id==="필수" ? DATA.mods.filter(m=>m.required).length
+      : DATA.mods.filter(m=>m._kind!=="resourcepack" && m.cat===c.id).length;
   });
-  state.managedMods=[];
+  state.managedMods=[];state.inventoryShaders=null;state.inventoryPacks=[];state.packs=[];
   state.curatedMods=DATA.mods.map(m=>Object.assign({},m));
   state.curatedCategories=DATA.categories.map(c=>Object.assign({},c));
   // 셰이더는 Shaders 탭을 열 때 lazy-load 한다(loadShaders). 초기엔 비움.
@@ -1938,6 +1974,9 @@ function applyCatalog(cat){
   state.shadersLoaded=false;
 }
 
+function initialModCategory(){
+  return DATA.categories.some(c=>c.id==="필수") ? "필수" : "all";
+}
 function resetModSearch(){
   clearTimeout(modSearchTimer);
   ++state.modSearchToken;
@@ -1949,11 +1988,11 @@ function resetModSearch(){
   state.curatedCategories.forEach(c=>DATA.categories.push(Object.assign({},c)));
 }
 function showCuratedMods(){
-  state.cat="all";
   DATA.mods.length=0;
   state.curatedMods.forEach(m=>DATA.mods.push(Object.assign({},m)));
   DATA.categories.length=0;
   state.curatedCategories.forEach(c=>DATA.categories.push(Object.assign({},c)));
+  state.cat=initialModCategory();
   state.modSearchLoading=false;
   renderCatbar();
   const body=document.getElementById("content-body"); if(body) body.innerHTML=contentBodyHTML("mods");
@@ -1963,9 +2002,10 @@ function applyModSearch(res){
   DATA.mods.length=0;
   ((res&&res.mods)||[]).forEach(m=>DATA.mods.push({
     id:m.id, title:m.title, author:m.author||"", downloads:fmtDownloads(m.downloads),
-    state:m.status==="installed"?"installed":"install", cat:"전체", required:false,
+    state:m.status==="installed"?"installed":"install", cat:"전체", required:!!m.required,
+    _serverManaged:!!m.server_managed, _bundled:!!m.server_managed,
     color:gradientFor(m.id), icon:m.icon_url||null, image:m.image||m.icon_url||null,
-    blurb:m.description||"", badges:[{label:"Fabric",tone:"grass"},{label:"Modrinth",tone:"neutral"}],
+    blurb:m.description||"", badges:buildBadges({required:!!m.required,category:m.required?"필수":null}),
     _deps:[], _group:null, _hasSlug:true, _kind:"mod", _external:true,
     _slug:m.slug, _projectId:m.project_id
   }));
@@ -2055,21 +2095,113 @@ function fmtDownloads(n){
   return String(n);
 }
 
+const PACK_CATEGORIES=[["recommended","추천 리소스팩","star"],["all","전체","layout-grid"],["animation","애니메이션","smile"],["blocks","블록","box"],["sky","하늘","sun"],["ui","UI","layout-grid"],["utility","편의","wrench"],["other","기타","layers"]];
+function classifyPack(p){
+  if(p.category)return p.category;
+  const text=[p.title,p.name,p.description,...(p.categories||[])].join(" ").toLowerCase();
+  if(/animation|animated|fresh moves|entity|entities/.test(text))return "animation";
+  if(/sky|skies|skys|cloud|sunset|sunrise|stars/.test(text))return "sky";
+  if(/icon|interface|font|menu|\bgui\b|\bui\b/.test(text))return "ui";
+  if(/ore|highlight|utility|low fire|visible/.test(text))return "utility";
+  if(/glass|block|leaves|connected|texture/.test(text))return "blocks";
+  return "other";
+}
+function packCategories(){
+  return PACK_CATEGORIES.map(c=>({id:c[0],label:c[1],icon:c[2],count:state.packs.filter(p=>c[0]==="all"||c[0]==="recommended"&&p._recommended||p._packCategory===c[0]).length}));
+}
+function packCard(p){
+  return {id:p.id,title:p.title||p.name||p.filename,author:p.author||"",downloads:p.downloads?fmtDownloads(p.downloads):"—",
+    state:p.status==="not_installed"?"install":p.status||"installed",cat:"전체",required:false,color:gradientFor(p.id),
+    icon:p.icon_url||null,image:p.image||p.icon_url||null,blurb:p.description||"",badges:[{label:p.kind==="shader"?"셰이더팩":"리소스팩",tone:"neutral"}].concat(p.recommended?[{label:"추천",tone:"emerald"}]:[]),
+    _kind:p.kind,_recommended:!!p.recommended,_packCategory:classifyPack(p),_slug:p.slug,_hasSlug:!p.manual,_bundled:!!p.manual,_manual:!!p.manual,
+    _installedVersion:p.version||null,_latest:p.latest||null,_filename:p.filename||null,_external:true};
+}
+function applyContentInventory(scan){
+  state.inventoryShaders=(scan.shaders||[]).map(packCard);
+  state.inventoryPacks=(scan.resourcepacks||[]).map(packCard);
+  for(const p of state.packs){const m=state.inventoryPacks.find(x=>x.id===p.id);if(m)Object.assign(p,m,{icon:m.icon||p.icon,image:m.image||p.image});else if(p.state!=="install")p.state="install";}
+}
+let packSearchTimer=null;
+function queuePackSearch(q){state.packCategory=String(q||"").trim()?"all":"recommended";clearTimeout(packSearchTimer);++state.packToken;packSearchTimer=setTimeout(()=>loadPackCatalog(q),350);}
+async function loadPackCatalog(query){
+  const token=++state.packToken;state.packLoading=true;
+  const body=document.getElementById("content-body");if(state.nav==="packs"&&body)body.innerHTML=contentBodyHTML("packs");
+  try{
+    const r=await Bridge.api.get_resourcepack_catalog(query||"");
+    if(token!==state.packToken)return;
+    if(!r||!r.ok){flash(r&&r.reason||"리소스팩 검색 실패");return;}
+    state.packs=(r.packs||[]).map(packCard);
+    if(r.inventory)state.inventoryPacks=r.inventory.map(packCard);
+  }catch(e){if(token===state.packToken)flash("리소스팩 검색 실패");}
+  finally{if(token===state.packToken){state.packLoading=false;if(state.nav==="packs"){renderCatbar();const b=document.getElementById("content-body");if(b)b.innerHTML=contentBodyHTML("packs");}}}
+}
+const MOD_CHOICES={map:{title:"지도 선택",cat:"지도",choices:{xaero:{label:"Xaero 세트 · 미니맵 + 월드맵",ids:["xaeros-minimap","xaeros-world-map"]},journey:{label:"JourneyMap",ids:["journeymap"]},none:{label:"설치 안 함",ids:[]}}},
+ korean:{title:"한글 입력 선택",cat:"한글",choices:{koreanify:{label:"Koreanify",ids:["koreanify"]},imblocker:{label:"IMBlocker",ids:["imblocker"]},none:{label:"설치 안 함",ids:[]}}}};
+function bundleMember(id){return Object.values(MOD_CHOICES).some(g=>Object.values(g.choices).some(c=>c.ids.includes(id)));}
+function bundleChoicesHTML(){
+  let html="";
+  for(const [group,g] of Object.entries(MOD_CHOICES)){
+    const members=modInventory().filter(m=>Object.values(g.choices).some(c=>c.ids.includes(m.id)));
+    if(!members.length || !(state.cat==="all"||state.cat===g.cat))continue;
+    const q=String(state.q||"").trim().toLowerCase();if(q&&!members.some(m=>m.title.toLowerCase().includes(q))&&!DATA.mods.some(m=>m._external&&members.some(x=>x.id===m.id)))continue;
+    const installed=members.filter(m=>["installed","update"].includes(stOf(m)));
+    const button=(choice,ids,label)=>{
+      const complete=ids.every(id=>installed.some(m=>m.id===id));
+      const partial=ids.some(id=>installed.some(m=>m.id===id));
+      const text=complete?"✓ 설치됨":partial?"세트 완성":installed.length?"교체 설치":label;
+      return '<div style="padding:14px 0 0;display:flex;justify-content:flex-end"><button class="install" data-state="'+(complete?"installed":"install")+'" data-bundle-apply="'+group+'" data-choice-value="'+choice+'" '+(complete||state.bundleBusy?'disabled':'')+'>'+text+'</button></div>';
+    };
+    html+='<section class="tile" data-choice-group="'+group+'" style="padding:18px;margin-bottom:20px;border:1px solid var(--tint-grass-edge,#c7b6da)"><div style="font-weight:700;font-size:var(--text-lg);margin-bottom:6px">'+(group==="map"?'지도 · 두 방식 중 하나만 선택':'한글 입력 · 둘 중 하나만 설치')+'</div><div style="color:var(--text-muted);font-size:var(--text-sm);margin-bottom:16px">사진과 설명을 보고 원하는 방식을 골라 주세요.</div>';
+    if(group==="map"){
+      html+='<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px"><div data-choice-set="xaero" style="grid-column:span 2;border:2px solid var(--tint-grass-edge,#bfa8d8);padding:12px;border-radius:18px"><div style="font-weight:700;margin-bottom:6px">Xaero 지도 세트</div><div style="font-size:var(--text-sm);color:var(--text-muted);margin-bottom:12px">미니맵과 전체 지도를 함께 설치합니다.</div><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">';
+      for(const id of g.choices.xaero.ids){const m=members.find(x=>x.id===id);if(m)html+=modCardHTML(Object.assign({},m,{_choicePreview:true}),"mods");}
+      html+='</div>'+button("xaero",g.choices.xaero.ids,"세트 설치")+'</div><div data-choice-set="journey" style="border:1px solid var(--tint-grass-edge,#c7b6da);padding:12px;border-radius:18px"><div style="font-weight:700;margin-bottom:6px">JourneyMap</div><div style="font-size:var(--text-sm);color:var(--text-muted);margin-bottom:12px">한 모드로 미니맵과 전체 지도를 사용합니다.</div>';
+      const m=members.find(x=>x.id==="journeymap");if(m)html+=modCardHTML(Object.assign({},m,{_choicePreview:true}),"mods");
+      html+=button("journey",g.choices.journey.ids,"설치")+'</div></div>';
+    }else{
+      html+='<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px">';
+      for(const choice of ["koreanify","imblocker"]){const m=members.find(x=>x.id===choice);if(m)html+='<div>'+modCardHTML(Object.assign({},m,{_choicePreview:true}),"mods")+button(choice,[choice],"설치")+'</div>';}
+      html+='</div>';
+    }
+    if(installed.length)html+='<div style="margin-top:14px;display:flex;justify-content:flex-end"><button class="btn btn--ghost" data-bundle-apply="'+group+'" data-choice-value="none" '+(state.bundleBusy?'disabled':'')+'>'+(group==="map"?'지도 사용 안 함':'한글 입력 모드 사용 안 함')+'</button></div>';
+    if(state.bundleConfirm&&state.bundleConfirm.group===group)html+='<div style="padding-top:14px">'+esc(state.bundleConfirm.message)+' <button class="btn" data-bundle-confirm="'+group+'">교체하기</button> <button class="btn" data-bundle-cancel>취소</button></div>';
+    html+='</section>';
+  }
+  return html;
+}
+
+async function applyBundleChoice(group,confirmed,explicitChoice){
+  if(state.bundleBusy)return;
+  const selected=document.querySelector('input[name="choice-'+group+'"]:checked');
+  const choice=confirmed&&state.bundleConfirm?state.bundleConfirm.choice:explicitChoice||state.bundleChoices[group]||(selected&&selected.value);
+  if(!choice){flash("설치 방식을 먼저 선택해 주세요");return;}
+  if(!Bridge.live){flash("실제 런처에서 사용할 수 있습니다");return;}
+  state.bundleBusy=true;renderScreen(false);
+  try{
+    const r=await Bridge.api.select_mod_bundle(group,choice,confirmed);
+    if(r&&r.requires_confirmation)state.bundleConfirm={group,choice,message:r.message};
+    else if(r&&r.ok){state.bundleConfirm=null;await refreshInstalledMods();flash("선택을 적용했습니다");}
+    else flash(r&&r.message||"선택 변경 실패");
+  }catch(e){flash("선택 변경 실패");}
+  state.bundleBusy=false;renderScreen(false);
+}
+
 function applyManagedMods(mods){
   state.managedMods=(mods||[]).map(m=>({
     id:m.id,title:m.name||m.title||m.id,author:m.author||"",downloads:"—",
     state:"installed",cat:"기타",required:false,color:gradientFor(m.id),
     icon:m.icon||null,image:m.icon||null,blurb:m.description||"",badges:[],
     _kind:"mod",_hasSlug:true,_slug:m.slug,_projectId:m.project_id,
-    _installedVersion:m.version||null,_deps:[],_group:null
+    _installedVersion:m.version||null,_deps:[],_group:null,
+    _dependency:!!m.is_dependency || String(m.id).startsWith("__dep__:")
   }));
 }
 async function refreshInstalledMods(){
   if(!Bridge.live)return;
   try{
-    const scan=await Bridge.api.scan_mods();
+    const scan=await Bridge.api.scan_content();
     if(scan&&scan.ok){
-      applyManagedMods(scan.managed);applyStatuses(scan.statuses,scan.versions);
+      applyManagedMods(scan.managed);applyContentInventory(scan);applyStatuses(scan.statuses,scan.versions);
       state.extraMods=scan.extra||[];renderSidebar();
       if(state.nav==="library")renderScreen(false);
     }
@@ -2402,8 +2534,8 @@ async function continueBoot(){
     const ver = await Bridge.api.get_versions();
     applyVersions(ver);
     // 설치된 모드 개수가 정확해질 때까지(스캔 완료) 로딩 화면을 유지한다.
-    const scan = await Bridge.api.scan_mods();
-    if(scan && scan.ok){ applyManagedMods(scan.managed); applyStatuses(scan.statuses, scan.versions); state.extraMods=scan.extra||[];  if(scan.lookup_ok===false) flash("모드 정보를 확인하지 못했어요 — 마지막으로 확인된 설치 상태로 표시합니다");
+    const scan = await Bridge.api.scan_content();
+    if(scan && scan.ok){ applyManagedMods(scan.managed); applyContentInventory(scan); applyStatuses(scan.statuses, scan.versions); state.extraMods=scan.extra||[];  if(scan.lookup_ok===false) flash("모드 정보를 확인하지 못했어요 — 마지막으로 확인된 설치 상태로 표시합니다");
       warnBannedMods(); }
     else if(scan && scan.reason){ flash(scan.reason); }
     state.booting=false;          // 스캔까지 끝난 뒤 실제 런처 렌더
@@ -2755,7 +2887,7 @@ async function handleSettingAct(act){
         const r=await Bridge.api.reset_instance();
         if(r&&r.ok){
           flash("초기화 완료 — 모드 "+r.removed_mods+"개, 셰이더 "+r.removed_shaders+"개 제거");
-          const scan=await Bridge.api.scan_mods();
+          const scan=await Bridge.api.scan_content();
           if(scan&&scan.ok){ applyStatuses(scan.statuses, scan.versions); state.extraMods=scan.extra||[]; }
           loadShaders(); renderSidebar();
         }else{ flash((r&&r.message)||"초기화 실패"); }

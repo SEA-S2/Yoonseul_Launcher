@@ -23,7 +23,7 @@ HTML = os.path.join(ROOT, "frontend", "nether-glass-launcher-standalone.html")
 
 # 오래 걸리는 순서대로. e2e 가 가장 넓게 잡는다.
 SUITES = [
-    "mod_inventory_ui.js", "e2e.js", "boot2.js", "modui.js", "libtest.js", "vertest.js",
+    "cards_recommendations_ui.js", "content_management_ui.js", "mod_selection_ui.js", "mod_inventory_ui.js", "e2e.js", "boot2.js", "modui.js", "libtest.js", "vertest.js",
     "vermenu.js", "fix5.js", "scroll.js", "upd.js", "terms.js",
     "logo.js", "canceltest.js", "memtest.js", "beta.js", "skinmodal.js", "taskui.js",
 ]
@@ -145,6 +145,8 @@ if __name__ == "__main__":
     auth_rules()
     py_rules("모드 스캔 규칙", "scantest.py", "모드 스캔")
     py_rules("검색·선행 모드 관리", "mod_inventory_test.py", "모드 관리")
+    py_rules("공식 음성 채팅 필수모드", "voice_required_test.py", "필수 음성 모드")
+    py_rules("콘텐츠 검색·묶음 선택", "content_management_test.py", "콘텐츠 관리")
     py_rules("원격 허용 모드 정책", "policytest.py", "허용 모드 정책")
     py_rules("WebView2 없는 PC 안내", "webview2test.py", "WebView2 안내")
     py_rules("Fabric·Java 취소", "tasktest.py", "작업 취소")

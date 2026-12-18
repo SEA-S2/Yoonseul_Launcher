@@ -202,7 +202,10 @@ def get_projects_meta(project_ids: list) -> dict:
         q = urllib.parse.urlencode({"ids": json.dumps(list(project_ids))})
         arr = _get_json(f"{API_BASE}/projects?{q}") or []
         return {p["id"]: {"slug": p.get("slug") or p["id"],
-                          "title": p.get("title") or p.get("slug") or p["id"]}
+                          "title": p.get("title") or p.get("slug") or p["id"],
+                          "categories": p.get("categories") or [], "icon_url": p.get("icon_url"),
+                          "description": p.get("description") or "", "downloads": p.get("downloads", 0),
+                          "image": next((g.get("url") for g in (p.get("gallery") or []) if isinstance(g, dict) and g.get("featured")), None)}
                 for p in arr if p.get("id")}
     except Exception:
         return {}
@@ -497,6 +500,28 @@ def search_mods(
             "limit": limit, "mods": mods}
 
 
+
+def search_resourcepacks(game_version=DEFAULT_GAME_VERSION, query="", limit=40):
+    """현재 게임 버전의 리소스팩 검색. 모드 로더 조건은 사용하지 않는다."""
+    params = {"facets": json.dumps([["project_type:resourcepack"], [f"versions:{game_version}"]]),
+              "limit": str(limit), "index": "relevance" if query else "downloads"}
+    if query:
+        params["query"] = query
+    try:
+        data = _get_json(f"{API_BASE}/search?{urllib.parse.urlencode(params)}")
+    except Exception as exc:
+        return {"packs": [], "error": str(exc)}
+    packs = []
+    for hit in data.get("hits", []):
+        gallery = hit.get("gallery") or []
+        packs.append({"project_id": hit.get("project_id"), "slug": hit.get("slug"),
+                      "title": hit.get("title"), "description": hit.get("description") or "",
+                      "author": hit.get("author") or "", "downloads": hit.get("downloads", 0),
+                      "icon_url": hit.get("icon_url"),
+                      "image": hit.get("featured_gallery") or (gallery[0] if gallery else hit.get("icon_url")),
+                      "categories": hit.get("display_categories") or hit.get("categories") or []})
+    return {"packs": packs}
+
 def install_mod_by_slug(
     slug: str,
     mods_dir: str,
@@ -577,6 +602,7 @@ def install_resourcepack_by_slug(
     version_types: tuple = DEFAULT_VERSION_TYPES,
     progress_cb=None,
     version_id: str | None = None,
+    target_filename: str | None = None,
 ) -> dict:
     """Modrinth 리소스팩을 resourcepacks 폴더에 안전하게 설치한다."""
     if version_id:
@@ -593,7 +619,7 @@ def install_resourcepack_by_slug(
     if not primary:
         return {"status": "error", "message": f"{slug}: 다운로드 파일 없음"}
     try:
-        filename = _sanitize_filename(primary["filename"], allowed_exts=(".zip",))
+        filename = _sanitize_filename(target_filename or primary["filename"], allowed_exts=(".zip",))
     except DownloadSecurityError as e:
         return {"status": "error", "message": f"보안 검증 실패: {e}"}
 
@@ -1081,11 +1107,15 @@ class ModRegistry:
         filename: str,
         version: str,
         project_id: str | None = None,
+        is_dependency: bool | None = None,
     ):
+        previous = self._data["mods"].get(mod_id) or {}
         self._data["mods"][mod_id] = {
             "filename": filename,
             "version": version,
             "project_id": project_id,
+            "is_dependency": (bool(previous.get("is_dependency"))
+                              if is_dependency is None else bool(is_dependency)),
         }
         self._save()
 

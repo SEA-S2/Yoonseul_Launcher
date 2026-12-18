@@ -1,0 +1,52 @@
+name: Publish Yoonseul Launcher 2.7.4
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-launcher-2.7.4.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: yoonseul-launcher-release-2.7.4
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify previously published launcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh release download v2.7.3 --pattern Yoonseul_Launcher.exe --dir work
+          mv work/Yoonseul_Launcher.exe work/release-baseline.exe
+          echo 'bfea52ec10085b9eb31db5d88d722964c734d34eafacfd8338a3f0e6bb2d861a  work/release-baseline.exe' | sha256sum -c -
+      - name: Package tested changes and verify all preserved assets
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 'https://cdn.modrinth.com/data/9eGKb6K1/versions/ul3tRpKz/voicechat-fabric-2.6.27%2B26.2.jar' -o work/official-voicechat.jar
+          python tools/rebuild-voice-seed.py
+          python tools/package-launcher-2.7.4.py
+          python tools/verify-launcher-2.7.4.py
+          sha256sum dist/Yoonseul_Launcher.exe
+      - name: Publish and verify release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=v2.7.4
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title '윤슬 런처 2.7.4' --notes-file RELEASE_NOTES_2.7.4.md
+          fi
+          gh release upload "$TAG" dist/Yoonseul_Launcher.exe --clobber
+          mkdir -p work/verify-download
+          gh release download "$TAG" --pattern Yoonseul_Launcher.exe --dir work/verify-download
+          cmp dist/Yoonseul_Launcher.exe work/verify-download/Yoonseul_Launcher.exe
+          gh release edit "$TAG" --draft=false --prerelease=false --latest --title '윤슬 런처 2.7.4' --notes-file RELEASE_NOTES_2.7.4.md

@@ -1,0 +1,18 @@
+const {JSDOM}=require('jsdom'),fs=require('fs'),assert=require('assert');
+const dom=new JSDOM(fs.readFileSync(__dirname+'/../frontend/nether-glass-launcher-standalone.html','utf8'),{runScripts:'dangerously',pretendToBeVisual:true,url:'http://localhost/'});
+const w=dom.window,d=w.document,state=w.eval('state'),data=w.eval('DATA'),call=(n,...args)=>w.eval(n)(...args);
+const mods=['xaeros-minimap','xaeros-world-map','journeymap','koreanify','imblocker'].map(id=>({id,name:id,category:id.includes('korean')||id==='imblocker'?'한글':'지도',has_slug:true,description:'쉬운 기능 설명'}));
+call('applyCatalog',{mods,categories:['전체','지도','한글']});for(const m of data.mods)m.image='https://example.invalid/'+m.id+'.png';for(const m of state.curatedMods)m.image='https://example.invalid/'+m.id+'.png';
+state.booting=false;state.nav='mods';state.cat='지도';
+let host=d.createElement('div');host.innerHTML=call('bundleChoicesHTML');
+assert.equal(host.querySelectorAll('[data-choice-set="xaero"] .modcard').length,2);assert.equal(host.querySelectorAll('[data-choice-set="xaero"] [data-bundle-apply]').length,1);
+assert.equal(host.querySelectorAll('[data-choice-set="journey"] .modcard').length,1);assert(!host.querySelector('input[type="radio"]'));
+assert.equal(host.querySelectorAll('.thumb[style*="example.invalid"]').length,3);assert(host.textContent.includes('쉬운 기능 설명'));assert(host.textContent.includes('세트 설치'));
+state.cat='한글';host.innerHTML=call('bundleChoicesHTML');assert.equal(host.querySelectorAll('.modcard').length,2);assert.equal(host.querySelectorAll('[data-bundle-apply="korean"]').length,2);assert(host.textContent.includes('둘 중 하나만 설치'));
+state.packs=[{id:'rp:a',title:'Fresh Animations',kind:'resourcepack',category:'animation',recommended:true},{id:'rp:b',title:'Glass',kind:'resourcepack',category:'blocks',recommended:true},{id:'rp:c',title:'Sky',kind:'resourcepack',category:'sky',recommended:true},{id:'rp:d',title:'Other',kind:'resourcepack',category:'utility',recommended:false}].map(call.bind(null,'packCard'));
+state.nav='packs';state.packCategory='recommended';state.q='';
+host.innerHTML=call('browseScreen','packs');assert.equal(host.querySelectorAll('[data-content]').length,3);assert(!host.querySelector('.ct-name'));assert(host.querySelector('[data-content-header] #search-input'));assert(!host.querySelector('[data-content-header] #content-sub'));
+assert.equal(host.querySelectorAll('.modcard').length,3);assert(host.textContent.includes('추천 리소스팩'));assert(!host.textContent.includes('마을장'));assert(!host.textContent.includes('마을 추천'));
+state.packCategory='sky';host.innerHTML=call('contentBodyHTML','packs');assert.equal(host.querySelectorAll('.modcard').length,1);assert(host.textContent.includes('Sky'));assert(!host.textContent.includes('Glass'));
+state.packCategory='all';host.innerHTML=call('contentBodyHTML','packs');assert.equal(host.querySelectorAll('.modcard').length,4);
+console.log('PASS: grouped image cards, single pair action, Korean choices, compact fixed-row search, recommendation/category filters');dom.window.close();

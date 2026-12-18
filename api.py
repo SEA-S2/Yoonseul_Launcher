@@ -42,6 +42,8 @@ LOADER = app_meta.LOADER
 #: 카탈로그에 없는 '의존 모드' 를 레지스트리에 기록할 때 쓰는 키 접두어.
 #: 이래야 인스턴스 초기화에서 함께 지워지고, 갱신 시 옛 jar 가 남지 않는다.
 DEP_PREFIX = "__dep__:"
+_CHOICE_LOCK = threading.RLock()
+RECOMMENDED_RESOURCEPACKS = [{'project_id': '50dA9Sha', 'title': 'Fresh Animations', 'category': 'animation', 'description': '몬스터와 동물의 움직임과 표정을 자연스럽게 바꿉니다.', 'source_version': '1.11.2', 'source_version_id': 'xfE3qfr5', 'source_sha1': '8176a3c13963aac2adc1f12214ceabfc45127ab2', 'source_declares_game_version': True}, {'project_id': 'slufHzC2', 'title': 'Fresh Moves', 'category': 'animation', 'description': '플레이어의 움직임과 눈 애니메이션을 추가합니다.', 'source_version': '3.1.1', 'source_version_id': 'BX6pU42f', 'source_sha1': '5bbfbc64d6a187d85344b2f1f446e3fff4210c39', 'source_declares_game_version': False}, {'project_id': 'FsygnwFm', 'title': 'Visible Ores', 'category': 'utility', 'description': '광석을 더 쉽게 구분하도록 강조합니다.', 'source_version': '26.1', 'source_version_id': 'vfRy9fBD', 'source_sha1': 'ce62d08390cb4b97cf04a889d7b5e4db5b620aad', 'source_declares_game_version': False}, {'project_id': 'dIyWZMgP', 'title': 'Clean Connected Glass', 'category': 'blocks', 'description': '유리 테두리를 깔끔하게 연결합니다. Continuity가 필요합니다.', 'source_version': '0.0.2', 'source_version_id': 'xvJ7iBOr', 'source_sha1': 'c9ba6b65d840057ddac7f3e8acb214ea5c318040', 'source_declares_game_version': True}, {'project_id': '2YyNMled', 'title': 'Dramatic Skys', 'category': 'sky', 'description': '하늘과 구름, 일출·일몰의 모습을 바꿉니다.', 'source_version': '1.5.3.36.6', 'source_version_id': '4MZQy9nc', 'source_sha1': '8953223ba4d04261917b2e29bdcc1841297a5efa', 'source_declares_game_version': True}, {'project_id': 'u4iPx1Dr', 'title': 'Icon Fresh', 'category': 'ui', 'description': '게임 화면과 지도에 사용하는 아이콘을 꾸밉니다.', 'source_version': '0.5', 'source_version_id': 'Pcv9gEeQ', 'source_sha1': '54c48029affc498a58f5c474a9f6b83b4ddf9c36', 'source_declares_game_version': True}]
 
 
 def _dep_key(project_id: str) -> str:
@@ -462,7 +464,7 @@ class Api:
             slug = mod.get("slug")
         if not slug:
             return {"ok": False, "message": "이 항목은 Modrinth 페이지가 없습니다."}
-        ptype = "shader" if kind == "shader" else "mod"
+        ptype = "shader" if kind == "shader" else "resourcepack" if mod.get("kind") == "resourcepack" else "mod"
         url = f"https://modrinth.com/{ptype}/{slug}"
         try:
             webbrowser.open(url)
@@ -714,14 +716,14 @@ class Api:
             if not _listed(m):
                 continue
             tags = list(m.get("tags", []))
-            if "추천" not in tags:
-                tags.append("추천")
             items.append({
                 "id": m["id"],
                 "name": m["name"],
                 "category": m["category"],
                 "required": m.get("required", False),
+                "server_managed": bool(m.get("server_managed")),
                 "tags": tags,
+                "is_dependency": not m.get("required", False) and "라이브러리" in tags,
                 "description": m.get("description", ""),
                 "exclusive_group": m.get("exclusive_group"),
                 "dependencies": m.get("dependencies", []),
@@ -758,14 +760,18 @@ class Api:
             pid, slug = m.get("project_id"), m.get("slug")
             if not pid or not slug:
                 continue
-            catalog = next((c for c in VISIBLE_MODS if c.get("slug") == slug), None)
+            required_id = getattr(self, "_required_mod_by_pid", {}).get(pid)
+            catalog = MOD_BY_ID.get(required_id) or next(
+                (c for c in VISIBLE_MODS if c.get("slug") == slug), None)
             mid = catalog["id"] if catalog else (
                 _dep_key(pid) if self._registry.is_installed(_dep_key(pid)) else f"mr:{pid}")
             filename = self._registry.get_installed_filename(mid)
             installed = bool(filename and os.path.isfile(os.path.join(self._mods_dir, filename)))
             meta = dict(m)
             meta.update({"id": mid, "status": "installed" if installed else "not_installed",
-                         "filename": filename if installed else None})
+                         "filename": filename if installed else None,
+                         "required": bool(catalog and catalog.get("required")),
+                         "server_managed": bool(catalog and catalog.get("server_managed"))})
             self._search_mod_by_id[mid] = meta
             out.append(meta)
         return {"ok": True, "mods": out, "total": res.get("total", len(out))}
@@ -903,6 +909,14 @@ class Api:
                         for m in MODS
                         if m.get("slug") and m.get("kind", "mod") == "mod"}
         catalog_pids.discard(None)
+        # 공식 관리 JAR도 Modrinth에 등록돼 있으므로 실제 파일로 연결한다.
+        # 같은 파일을 mr:/__dep__: 항목으로 중복 노출하지 않는다.
+        required_files = {(self._registry.get(mid) or {}).get("filename"): mid
+                          for mid in _GR_ITEMS if self._registry.is_installed(mid)}
+        self._required_mod_by_pid = {
+            pid: required_files[jar] for pid, (jar, _h, _v) in installed_by_pid.items()
+            if jar in required_files}
+        catalog_pids.update(self._required_mod_by_pid)
 
         # 카탈로그에 없지만 '설치된 모드가 필수로 요구하는' jar → 의존 모드로 등록.
         # (사용자가 직접 넣은 무관한 모드는 required_pids 에 없으므로 건드리지 않는다)
@@ -1025,8 +1039,12 @@ class Api:
                     "name": project.get("title") or display.get("name") or jar,
                     "title": project.get("title") or display.get("name") or jar,
                     "filename": jar, "version": ver, "kind": "mod",
-                    "icon": display.get("icon")}
-            self._registry.record_install(mid, jar, ver, pid)
+                    "icon": display.get("icon"),
+                    "is_dependency": (_is_dep_key(mid)
+                        or "library" in (project.get("categories") or [])
+                        or bool((self._registry.get(mid) or {}).get("is_dependency")))}
+            self._registry.record_install(mid, jar, ver, pid,
+                                          is_dependency=item["is_dependency"])
             self._search_mod_by_id[mid] = item
             latest = (latest_by_hash.get(local_sha1) or {}) if local_sha1 else {}
             latest_sha1 = _latest_sha1_for(local_sha1) if local_sha1 else None
@@ -1139,6 +1157,7 @@ class Api:
                 result = modrinth_api.install_resourcepack_by_slug(
                     slug, target_dir, GAME_VERSION,
                     progress_cb=self._progress_cb_for(mod_id),
+                    target_filename=registry.get_installed_filename(mod_id),
                 )
             else:
                 result = modrinth_api.install_mod_by_slug(
@@ -1266,7 +1285,7 @@ class Api:
                 old = registry.get_installed_filename(item_id)
                 if is_resourcepack:
                     res = modrinth_api.install_resourcepack_by_slug(
-                        slug, target, GAME_VERSION, version_id=version_id)
+                        slug, target, GAME_VERSION, version_id=version_id, target_filename=old)
                 else:
                     res = modrinth_api.install_mod_by_slug(
                         slug, target, GAME_VERSION,
@@ -1281,7 +1300,7 @@ class Api:
                         if os.path.isfile(old_path):
                             os.remove(old_path)
                     registry = (self._resourcepack_registry
-                                if (MOD_BY_ID.get(item_id) or {}).get("kind") == "resourcepack"
+                                if is_resourcepack
                                 else self._registry)
                     registry.record_install(
                         item_id, res.get("filename"), res.get("version"), res.get("project_id"))
@@ -1319,7 +1338,7 @@ class Api:
         installed_ver = res.get("version")
         try:
             filename = res.get("filename")
-            catalog_item = MOD_BY_ID.get(item_id) or {}
+            catalog_item = MOD_BY_ID.get(item_id) or self._search_mod_by_id.get(item_id) or {}
             is_resourcepack = catalog_item.get("kind", "mod") == "resourcepack"
             target = (self._shaderpacks_dir if kind == "shader" else
                       self._resourcepacks_dir if is_resourcepack else self._mods_dir)
@@ -1419,6 +1438,92 @@ class Api:
         except Exception:
             return False
 
+    def select_mod_bundle(self, group, choice, confirm_replace=False):
+        with _CHOICE_LOCK:
+            return self._select_mod_bundle_locked(group, choice, confirm_replace)
+
+    def _select_mod_bundle_locked(self, group, choice, confirm_replace=False):
+        """선택한 조합을 준비한 뒤 기존 조합을 백업. 다운로드 실패 시 원래 조합 유지."""
+        import tempfile
+        import uuid
+        groups = {"map": {"xaero": ["xaeros-minimap", "xaeros-world-map"],
+                          "journey": ["journeymap"], "none": []},
+                  "korean": {"koreanify": ["koreanify"], "imblocker": ["imblocker"], "none": []}}
+        if group not in groups or choice not in groups[group]:
+            return {"ok": False, "message": "알 수 없는 선택입니다."}
+        if not self._registry or not self._mods_dir:
+            if not self.ensure_ready().get("ready"):
+                return {"ok": False, "message": "게임 폴더를 준비하지 못했습니다."}
+        if self.game_running().get("running"):
+            return {"ok": False, "message": "게임을 종료한 뒤 변경해 주세요."}
+        members = {mid for ids in groups[group].values() for mid in ids}
+        wanted = groups[group][choice]
+        outgoing = [mid for mid in members if mid not in wanted and self._registry.is_installed(mid)]
+        if outgoing and not confirm_replace:
+            return {"ok": False, "requires_confirmation": True,
+                    "message": "기존 " + ", ".join(MOD_BY_ID[mid]["name"] for mid in outgoing)
+                               + " 파일은 백업 폴더로 옮겨집니다. 선택을 변경할까요?"}
+        os.makedirs(self._mods_dir, exist_ok=True)
+        backup = os.path.join(os.path.dirname(self._mods_dir), "launcher-backups", "mod-choices", uuid.uuid4().hex)
+        moved, added, snapshots = [], [], {mid: dict(self._registry.get(mid) or {}) for mid in members}
+        old_status = dict(self._mod_statuses)
+        try:
+            with tempfile.TemporaryDirectory(dir=self._mods_dir, prefix=".choice-") as stage:
+                staged = []
+                for mid in wanted:
+                    if self._registry.is_installed(mid):
+                        continue
+                    res = modrinth_api.install_mod_by_slug(MOD_BY_ID[mid]["slug"], stage, GAME_VERSION, LOADER)
+                    if res.get("status") not in ("installed", "up_to_date"):
+                        return {"ok": False, "message": res.get("message", "다운로드 실패") + " · 기존 선택은 유지됩니다."}
+                    filename = res["filename"]
+                    if os.path.exists(os.path.join(self._mods_dir, filename)):
+                        return {"ok": False, "message": "같은 이름의 파일이 있습니다: " + filename}
+                    staged.append((mid, res))
+                # Dependencies can be added safely while the old selection is still present.
+                for _mid, res in staged:
+                    _deps, failed = self._install_modrinth_deps(res.get("requires", []))
+                    if failed:
+                        return {"ok": False, "message": "선행 모드 설치 실패: " + failed[0] + " · 기존 선택은 유지됩니다."}
+                if self.game_running().get("running"):
+                    return {"ok": False, "message": "게임이 실행되어 변경을 보류했습니다. 기존 선택은 유지됩니다."}
+                if outgoing:
+                    os.makedirs(backup, exist_ok=True)
+                for mid in outgoing:
+                    name = snapshots[mid]["filename"]
+                    source = os.path.join(self._mods_dir, name)
+                    target = os.path.join(backup, name)
+                    os.replace(source, target); moved.append((source, target))
+                for mid, res in staged:
+                    dest = os.path.join(self._mods_dir, res["filename"])
+                    os.replace(os.path.join(stage, res["filename"]), dest); added.append(dest)
+                    self._registry.record_install(mid, res["filename"], res.get("version", "?"), res.get("project_id"))
+                for mid in outgoing:
+                    self._registry.record_remove(mid)
+                    self._mod_statuses[mid] = "not_installed"
+                for mid in wanted:
+                    self._mod_statuses[mid] = "installed"
+            return {"ok": True, "installed": wanted, "backup": backup if outgoing else None}
+        except Exception as exc:
+            for path in reversed(added):
+                if os.path.isfile(path): os.remove(path)
+            errors = []
+            for source, target in reversed(moved):
+                try:
+                    os.replace(target, source)
+                except OSError as restore_error:
+                    errors.append(str(restore_error))
+            for mid, info in snapshots.items():
+                if info:
+                    self._registry.record_install(mid, info["filename"], info.get("version", "?"), info.get("project_id"))
+                else:
+                    self._registry.record_remove(mid)
+            self._mod_statuses = old_status
+            message = "선택 변경 실패: " + str(exc)
+            if errors:
+                message += " · 백업 폴더에서 파일을 복구해 주세요: " + backup
+            return {"ok": False, "message": message}
+
     def install_mod(self, mod_id):
         """모드 설치 (종속 모드 자동 설치 + 한글 배타 그룹 검사).
 
@@ -1441,6 +1546,10 @@ class Api:
             return {"ok": False, "error": "unknown_mod",
                     "message": f"알 수 없는 모드: {mod_id}"}
 
+        if mod_id in ("xaeros-minimap", "xaeros-world-map", "journeymap"):
+            other_ids = ("xaeros-minimap", "xaeros-world-map") if mod_id == "journeymap" else ("journeymap",)
+            if any(self._registry.is_installed(mid) for mid in other_ids):
+                return {"ok": False, "error": "map_choice", "message": "콘텐츠의 지도 선택에서 조합을 변경해 주세요."}
         # 한글 배타 그룹
         conflict = self._korean_conflict(mod_id)
         if conflict:
@@ -1611,6 +1720,143 @@ class Api:
     #  Modrinth 실시간 검색으로 목록을 만든다. 식별 키는 slug.
     # ══════════════════════════════════════════════════════════════════════
 
+    def _scan_pack_inventory(self, kind):
+        import json
+        directory = self._resourcepacks_dir if kind == "resourcepack" else self._shaderpacks_dir
+        if not directory:
+            return []
+        os.makedirs(directory, exist_ok=True)
+        registry = self._resourcepack_registry if kind == "resourcepack" else None
+        self._search_mod_by_id = getattr(self, "_search_mod_by_id", {})
+        self._shader_by_slug = getattr(self, "_shader_by_slug", {})
+        hashes, names = {}, []
+        for name in sorted(os.listdir(directory), key=str.lower):
+            path = os.path.join(directory, name)
+            if name.startswith(".") or not (name.lower().endswith(".zip") or os.path.isdir(path)):
+                continue
+            names.append(name)
+            if os.path.isfile(path):
+                try:
+                    hashes[modrinth_api.sha1_of_file_cached(path)] = name
+                except OSError:
+                    pass
+        found = modrinth_api.get_versions_from_hashes(list(hashes)) if hashes else {}
+        latest = modrinth_api.get_latest_versions_from_hashes(list(hashes), GAME_VERSION, None) if hashes else {}
+        projects = {v.get("project_id") for v in (found or {}).values() if v and v.get("project_id")}
+        meta = modrinth_api.get_projects_meta(list(projects)) if projects else {}
+        by_file = {}
+        for h, version in (found or {}).items():
+            if h not in hashes or not version or not version.get("project_id"):
+                continue
+            pid = version["project_id"]
+            project = meta.get(pid) or {}
+            slug = project.get("slug") or pid
+            canonical = next((m for m in VISIBLE_MODS if kind == "resourcepack"
+                              and m.get("kind") == kind and m.get("slug") == slug), None)
+            mid = canonical["id"] if canonical else ("rp:"+pid if kind == "resourcepack" else slug)
+            update = latest.get(h) or {}
+            files = update.get("files") or []
+            same = any((f.get("hashes", {}).get("sha1") or "").lower() == h.lower() for f in files)
+            newer = bool(files and not same)
+            if version.get("date_published") and update.get("date_published"):
+                newer = newer and modrinth_api._parse_date(update) > modrinth_api._parse_date(version)
+            item = {"id": mid, "project_id": pid, "slug": slug, "kind": kind,
+                    "title": project.get("title") or slug, "name": project.get("title") or slug,
+                    "icon_url": project.get("icon_url"), "downloads": project.get("downloads", 0),
+                    "filename": hashes[h], "version": version.get("version_number", "?"),
+                    "latest": update.get("version_number") or version.get("version_number", "?"),
+                    "status": "update" if newer else "installed", "has_slug": True}
+            by_file[hashes[h]] = item
+            if registry:
+                registry.record_install(mid, hashes[h], item["version"], pid)
+                self._search_mod_by_id[mid] = item
+            else:
+                self._shader_by_slug[mid] = dict(item)
+        # Keep previously identified packs during a network failure; unknown files stay visible.
+        for name in names:
+            if name in by_file:
+                continue
+            cached = None
+            if registry:
+                cached = next((dict(registry.get(mid), id=mid) for mid in registry.installed_ids()
+                               if registry.get_installed_filename(mid) == name), None)
+            else:
+                cached = next((dict(v, id=mid) for mid, v in self._shader_by_slug.items()
+                               if v.get("filename") == name), None)
+            if found is None and cached and cached.get("project_id"):
+                pid = cached["project_id"]
+                item = {"id": cached["id"], "slug": cached.get("slug") or pid,
+                        "project_id": pid, "title": name, "name": name, "kind": kind,
+                        "filename": name, "version": cached.get("version", "?"),
+                        "latest": cached.get("version", "?"), "status": "installed"}
+                by_file[name] = item
+                if registry:
+                    self._search_mod_by_id[item["id"]] = item
+            else:
+                by_file[name] = {"id": "local:"+kind+":"+name, "title": name,
+                                 "filename": name, "kind": kind, "status": "installed", "manual": True}
+        return list(by_file.values())
+
+    def scan_content(self):
+        result = self.scan_mods()
+        if not result.get("ok"):
+            return result
+        result["resourcepacks"] = self._scan_pack_inventory("resourcepack")
+        result["shaders"] = self._scan_pack_inventory("shader")
+        return result
+
+    def get_resourcepack_catalog(self, query=""):
+        if not self._resourcepacks_dir:
+            ready = self.ensure_ready()
+            if not ready.get("ready"):
+                return {"ok": False, "reason": ready.get("reason", "준비 실패")}
+        query = str(query or "").strip()
+        result = modrinth_api.search_resourcepacks(GAME_VERSION, query)
+        if result.get("error") and query:
+            return {"ok": False, "reason": result["error"]}
+        inventory = self._scan_pack_inventory("resourcepack")
+        by_pid = {p.get("project_id"): p for p in inventory if p.get("project_id")}
+        import json
+        recommendations = getattr(self, "_recommended_pack_entries", None)
+        if recommendations is None:
+            try:
+                with open(_resource("assets/recommended-packs.json"), encoding="utf-8") as f:
+                    recommendations = json.load(f)
+            except (OSError, ValueError):
+                recommendations = RECOMMENDED_RESOURCEPACKS
+            self._recommended_pack_entries = recommendations
+        recs = {p["project_id"]: p for p in recommendations}
+        meta = getattr(self, "_recommended_pack_meta", {})
+        if not query and not meta:
+            meta = modrinth_api.get_projects_meta(list(recs))
+            self._recommended_pack_meta = meta
+        candidates = []
+        if not query:
+            for rec in recommendations:
+                project = meta.get(rec["project_id"]) or {}
+                candidates.append(dict(rec, slug=project.get("slug") or rec["project_id"],
+                    author="", icon_url=project.get("icon_url") or rec.get("icon_url"),
+                    image=project.get("image") or project.get("icon_url") or rec.get("icon_url"),
+                    downloads=project.get("downloads", 0)))
+        candidates.extend(result.get("packs", []))
+        out, seen = [], set()
+        for pack in candidates:
+            pid, slug = pack.get("project_id"), pack.get("slug")
+            if not pid or not slug or pid in seen:
+                continue
+            seen.add(pid)
+            current = by_pid.get(pid)
+            rec = recs.get(pid)
+            canonical = next((m for m in VISIBLE_MODS if m.get("kind") == "resourcepack" and m.get("slug") == slug), None)
+            mid = current["id"] if current else canonical["id"] if canonical else "rp:"+pid
+            item = dict(pack, id=mid, kind="resourcepack", name=pack.get("title"),
+                        recommended=bool(rec), category=rec["category"] if rec else pack.get("category"),
+                        status=current["status"] if current else "not_installed",
+                        version=current.get("version") if current else None)
+            self._search_mod_by_id[mid] = item
+            out.append(item)
+        return {"ok": True, "packs": out, "inventory": inventory}
+
     def get_shaders(self, query=""):
         """Iris 셰이더팩 목록 + 설치/업데이트 상태.
 
@@ -1641,7 +1887,7 @@ class Api:
         except Exception:
             installed = {}
 
-        self._shader_by_slug = {}
+        self._shader_by_slug = getattr(self, "_shader_by_slug", {})
         out = []
         cats = set()
         for sh in res.get("shaders", []):
@@ -1659,7 +1905,7 @@ class Api:
                 except Exception:
                     status = "installed"
             if slug:
-                self._shader_by_slug[slug] = {"filename": filename, "project_id": pid}
+                self._shader_by_slug.setdefault(slug, {}).update({"filename": filename, "project_id": pid})
             for c in (sh.get("categories") or []):
                 cats.add(c)
             gal = sh.get("gallery") or []
@@ -1911,7 +2157,7 @@ class Api:
         except Exception:
             author = None
         try:
-            latest = modrinth_api.get_latest_compatible_version(slug, GAME_VERSION, LOADER)
+            latest = modrinth_api.get_latest_compatible_version(slug, GAME_VERSION, None if kind == "shader" or mod.get("kind") == "resourcepack" else LOADER)
             if latest:
                 version = latest.get("version_number")
         except Exception:
@@ -2744,7 +2990,7 @@ def _gr_catalog():
             mod = {'id': mid}
             MODS.append(mod)
         mod.update(name=seed['name'], slug=None, bundled_asset=None,
-                   category='필수', required=True, tags=['필수'], hidden=False,
+                   category='필수', required=True, server_managed=True, tags=['필수'], hidden=False,
                    description=seed['description'], exclusive_group=None,
                    dependencies=seed['dependencies'], off_policy=False, banned=False,
                    author=seed['author'], version=seed['version'],
