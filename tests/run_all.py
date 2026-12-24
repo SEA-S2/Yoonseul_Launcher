@@ -23,6 +23,7 @@ HTML = os.path.join(ROOT, "frontend", "nether-glass-launcher-standalone.html")
 
 # 오래 걸리는 순서대로. e2e 가 가장 넓게 잡는다.
 SUITES = [
+    "recommended_settings_ui.js", "resourcepack_fallback_ui.js",
     "cards_recommendations_ui.js", "content_management_ui.js", "mod_selection_ui.js", "mod_inventory_ui.js", "e2e.js", "boot2.js", "modui.js", "libtest.js", "vertest.js",
     "vermenu.js", "fix5.js", "scroll.js", "upd.js", "terms.js",
     "logo.js", "canceltest.js", "memtest.js", "beta.js", "skinmodal.js", "taskui.js",
@@ -151,6 +152,8 @@ if __name__ == "__main__":
     py_rules("WebView2 없는 PC 안내", "webview2test.py", "WebView2 안내")
     py_rules("Fabric·Java 취소", "tasktest.py", "작업 취소")
     py_rules("게임 창 설정", "windowtest.py", "게임 창")
+    py_rules("기본 설정 백업·선택 적용", "recommended_settings_test.py", "기본 설정")
+    py_rules("리소스팩 호환 확인", "resourcepack_fallback_test.py", "리소스팩 확인")
     contract()
     js_and_dupes()
     suites()

@@ -1,0 +1,62 @@
+name: Publish Yoonseul Launcher 2.7.5
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-launcher-2.7.5.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: yoonseul-launcher-release-2.7.5
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify previously published launcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh release download v2.7.4 --pattern Yoonseul_Launcher.exe --dir work
+          mv work/Yoonseul_Launcher.exe work/release-2.7.4.exe
+          echo '8af510fa91b49ddc7b543c979ce3ef4039f24157dc51ca42c79a5d617cdfd1c7  work/release-2.7.4.exe' | sha256sum -c -
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify settings and resource-pack regression cases
+        run: |
+          set -euo pipefail
+          python -m pip install requests pywebview minecraft-launcher-lib
+          npm install --prefix /tmp/yoonseul-test-deps jsdom@26 --no-audit --no-fund
+          python tests/recommended_settings_test.py
+          python tests/resourcepack_fallback_test.py
+          NODE_PATH=/tmp/yoonseul-test-deps/node_modules node tests/recommended_settings_ui.js
+          NODE_PATH=/tmp/yoonseul-test-deps/node_modules node tests/resourcepack_fallback_ui.js
+      - name: Package tested changes and verify all preserved assets
+        run: |
+          set -euo pipefail
+          python tools/package-launcher-2.7.5.py
+          python tools/verify-launcher-2.7.5.py
+          sha256sum dist/Yoonseul_Launcher.exe
+      - name: Publish and verify release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=v2.7.5
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --draft --title '윤슬 런처 2.7.5' --notes-file RELEASE_NOTES_2.7.5.md
+          fi
+          gh release upload "$TAG" dist/Yoonseul_Launcher.exe --clobber
+          mkdir -p work/verify-download
+          gh release download "$TAG" --pattern Yoonseul_Launcher.exe --dir work/verify-download
+          cmp dist/Yoonseul_Launcher.exe work/verify-download/Yoonseul_Launcher.exe
+          gh release edit "$TAG" --draft=false --prerelease=false --latest --title '윤슬 런처 2.7.5' --notes-file RELEASE_NOTES_2.7.5.md

@@ -595,6 +595,20 @@ def install_mod_by_slug(
     }
 
 
+def get_latest_resourcepack_version(project_id: str) -> dict | None:
+    """Unfiltered fallback for resource packs only; the caller obtains consent."""
+    url = f"{API_BASE}/project/{urllib.parse.quote(project_id, safe='')}/version"
+    versions = _get_json(url)
+    if not isinstance(versions, list):
+        raise ValueError("리소스팩 버전 목록 응답 오류")
+    for channel in ("release", "beta", "alpha"):
+        candidates = [v for v in versions if v.get("version_type") == channel and pick_primary_file(v)]
+        if candidates:
+            return max(candidates, key=_parse_date)
+    candidates = [v for v in versions if pick_primary_file(v)]
+    return max(candidates, key=_parse_date) if candidates else None
+
+
 def install_resourcepack_by_slug(
     slug: str,
     resourcepacks_dir: str,

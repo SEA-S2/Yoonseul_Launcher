@@ -607,6 +607,46 @@ class Api:
     def open_licenses_page(self):
         return {"ok": preflight.open_url_in_browser(app_meta.NOTICES_URL)}
 
+    def preview_recommended_settings(self, groups=None):
+        try:
+            import recommended_settings as preset
+            if not self._mods_dir:
+                ready = self.ensure_ready()
+                if not ready.get("ready"):
+                    return {"ok": False, "message": ready.get("reason", "게임 폴더 준비 실패")}
+            import json
+            with open(_resource("assets/recommended-settings.json"), encoding="utf-8") as source:
+                manifest = json.load(source)
+            groups = list(preset.GROUPS) if groups is None else groups
+            result = preset.plan(os.path.dirname(self._mods_dir), manifest, groups)
+            return {"ok": True, "token": result["token"], "changed": len(result["changes"]),
+                    "skipped": len(result["skipped"]), "groups": manifest["groups"],
+                    "notices": manifest["notices"], "label": manifest["label"]}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def apply_recommended_settings(self, groups, token):
+        try:
+            import recommended_settings as preset
+            if not self._mods_dir:
+                return {"ok": False, "message": "먼저 미리 확인을 눌러 주세요."}
+            import json
+            with open(_resource("assets/recommended-settings.json"), encoding="utf-8") as source:
+                manifest = json.load(source)
+            return preset.apply(os.path.dirname(self._mods_dir), manifest, groups, token,
+                                game_active=lambda: _gr_game_active(self))
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def restore_recommended_settings(self):
+        try:
+            import recommended_settings as preset
+            if not self._mods_dir:
+                return {"ok": False, "message": "먼저 게임 폴더를 준비해 주세요."}
+            return preset.restore(os.path.dirname(self._mods_dir), game_active=lambda: _gr_game_active(self))
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
     def get_versions(self):
         """앱 / Fabric / Java 버전 정보를 반환.
 
@@ -1113,7 +1153,7 @@ class Api:
                 target += "." + uuid.uuid4().hex
             os.replace(source, target)
 
-    def _install_single(self, mod_id):
+    def _install_single(self, mod_id, resourcepack_version_id=None):
         """모드 1개 설치. (성공여부, 실패사유) 튜플 반환. (내부용)
 
         tkinter _install_single 과 동일. UI(after/messagebox) 만 제거.
@@ -1156,6 +1196,7 @@ class Api:
             if is_resourcepack:
                 result = modrinth_api.install_resourcepack_by_slug(
                     slug, target_dir, GAME_VERSION,
+                    version_id=resourcepack_version_id,
                     progress_cb=self._progress_cb_for(mod_id),
                     target_filename=registry.get_installed_filename(mod_id),
                 )
@@ -1523,6 +1564,40 @@ class Api:
             if errors:
                 message += " · 백업 폴더에서 파일을 복구해 주세요: " + backup
             return {"ok": False, "message": message}
+
+    def install_resourcepack(self, item_id, confirmed_version_id=None):
+        """Prefer a compatible pack; require explicit confirmation for an unsupported one."""
+        if not self._registry:
+            ready = self.ensure_ready()
+            if not ready.get("ready"):
+                return {"ok": False, "message": ready.get("reason", "준비 실패")}
+        pack = self._search_mod_by_id.get(item_id)
+        if not pack or pack.get("kind") != "resourcepack":
+            return {"ok": False, "message": "리소스팩만 이 방식으로 설치할 수 있습니다."}
+        try:
+            version = modrinth_api.get_latest_compatible_version(pack["slug"], GAME_VERSION, None)
+            unsupported = not version
+            if unsupported:
+                version = modrinth_api.get_latest_resourcepack_version(pack["slug"])
+                if not version or not version.get("id"):
+                    return {"ok": False, "message": "다운로드 가능한 리소스팩 버전이 없습니다."}
+                if confirmed_version_id != version["id"]:
+                    return {"ok": False, "requires_confirmation": True,
+                            "version_id": version["id"], "version": version.get("version_number", "?"),
+                            "game_versions": version.get("game_versions", []),
+                            "message": f"Minecraft {GAME_VERSION} 지원으로 등록된 버전이 없습니다. 최신 배포 버전으로 설치할까요? 게임에서 호환 경고가 표시되거나 일부 표현이 정상 동작하지 않을 수 있습니다."}
+            if not version.get("id"):
+                return {"ok": False, "message": "버전 정보를 확인하지 못했습니다."}
+            ok, reason = self._install_single(item_id, resourcepack_version_id=version["id"])
+            if not ok:
+                return {"ok": False, "message": reason}
+            installed = (getattr(self, "_last_install", None) or {}).get("version")
+            self._mod_statuses[item_id] = "installed"
+            self._mod_versions[item_id] = {"installed": installed, "latest": installed}
+            return {"ok": True, "status": "installed", "version": installed,
+                    "installed": [item_id], "unsupported": unsupported}
+        except Exception as exc:
+            return {"ok": False, "message": f"리소스팩 설치 실패: {exc}"}
 
     def install_mod(self, mod_id):
         """모드 설치 (종속 모드 자동 설치 + 한글 배타 그룹 검사).
@@ -3205,9 +3280,11 @@ def _gr_sync(self, install_missing=False):
 
 _gr_original_single = Api._install_single
 
-def _gr_single(self, mod_id):
+def _gr_single(self, mod_id, resourcepack_version_id=None):
     if mod_id in _GR_ITEMS:
         return _gr_install(self, mod_id)
+    if resourcepack_version_id is not None:
+        return _gr_original_single(self, mod_id, resourcepack_version_id=resourcepack_version_id)
     return _gr_original_single(self, mod_id)
 
 Api._install_single = _gr_single
